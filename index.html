@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121417">
+<title>هدره — Hadrah</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+<script>
+/* Boot guard (ES5): never leave a silent blank screen. If the app scripts
+   fail to load/parse/run (old WebView, blocked CDN, stale cache), show an
+   Arabic error screen with the error name, retry and clear-cache. */
+(function(){
+  var lastErr="";
+  try{ lastErr=localStorage.getItem("hadrah-last-boot-error")||""; }catch(e){}
+  function record(msg){
+    lastErr=String(msg||"");
+    try{ localStorage.setItem("hadrah-last-boot-error",lastErr); }catch(e){}
+  }
+  window.addEventListener("error",function(ev){
+    if(window.__hadrahBooted) return;
+    record((ev.error&&ev.error.name?ev.error.name+": ":"")+(ev.message||"خطأ غير معروف"));
+  },true);
+  window.addEventListener("unhandledrejection",function(ev){
+    if(window.__hadrahBooted) return;
+    var r=ev.reason||{};
+    record((r.name?r.name+": ":"")+(r.message||String(r)));
+  });
+  function show(){
+    if(window.__hadrahBooted||document.getElementById("boot-error")) return;
+    var d=document.createElement("div");
+    d.id="boot-error";
+    d.setAttribute("style","position:fixed;top:0;right:0;bottom:0;left:0;z-index:999;background:#121417;color:#f5efe3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:28px;text-align:center;font-family:sans-serif");
+    d.innerHTML='<div style="font-size:3rem">ه</div>'
+      +'<h2 style="margin:0">تعذّر بدء هدره</h2>'
+      +'<p style="color:#9aa3ad;line-height:1.8;margin:0">حدث خطأ أثناء تشغيل التطبيق على هذا الهاتف.<br>جرّب إعادة المحاولة، أو مسح الذاكرة المؤقتة، وتأكد من تحديث «Android System WebView» و«Chrome» من متجر Play.</p>'
+      +(lastErr?'<p dir="ltr" style="color:#e3b341;font-size:.8rem;word-break:break-word;max-width:100%">'+lastErr.replace(/[<>&"]/g,"")+'</p>':"")
+      +'<button id="boot-retry" style="background:#12c48b;color:#06231a;border:none;border-radius:12px;padding:14px 28px;font-size:1.05rem;font-weight:700">إعادة المحاولة</button>'
+      +'<button id="boot-clear" style="background:#262a31;color:#f5efe3;border:none;border-radius:12px;padding:12px 24px;font-weight:700">مسح الذاكرة المؤقتة وإعادة التشغيل</button>';
+    document.body.appendChild(d);
+    document.getElementById("boot-retry").onclick=function(){ location.reload(); };
+    document.getElementById("boot-clear").onclick=function(){
+      var done=function(){ location.reload(); };
+      try{
+        if(window.caches){ caches.keys().then(function(ks){ return Promise.all(ks.map(function(k){return caches.delete(k);})); }).then(done,done); }
+        else done();
+        if(navigator.serviceWorker){ navigator.serviceWorker.getRegistrations().then(function(rs){ rs.forEach(function(r){r.unregister();}); }); }
+      }catch(e){ done(); }
+    };
+  }
+  setTimeout(show,10000);
+})();
+</script>
+</head>
+<body>
+<div id="app">
+  <!-- شاشة الدخول -->
+  <section id="view-auth" class="view">
+    <div class="auth-box">
+      <img class="auth-logo" src="icons/icon-192.png" alt="هدره">
+      <h1>هدره</h1>
+      <p class="tagline">كلامنا يجمعنا — حساب باسم مستخدم، بلا رقم هاتف</p>
+      <div id="setup-warning" class="warn hidden">
+        ⚠️ التطبيق غير مربوط بقاعدة البيانات بعد. افتح ملف
+        <code>js/config.js</code> وضع رابط مشروع Supabase والمفتاح العام،
+        كما في README.
+      </div>
+      <form id="auth-form">
+        <label>اسم المستخدم أو البريد الإلكتروني
+          <input id="auth-username" dir="ltr" autocomplete="username" required
+                 pattern="[a-zA-Z0-9_@.+\-]{3,64}" placeholder="mido">
+        </label>
+        <label id="auth-name-wrap" class="hidden">الاسم الظاهر
+          <input id="auth-name" autocomplete="name" placeholder="ميدو">
+        </label>
+        <label id="auth-email-wrap" class="hidden">البريد الإلكتروني (لحماية حسابك واستعادة كلمة المرور)
+          <input id="auth-email" type="email" dir="ltr" autocomplete="email" placeholder="you@gmail.com">
+          <small style="color:var(--muted);line-height:1.8">نرسل إليه كود تأكيد لربطه بحسابك، وتصله أكواد الاستعادة إن نسيت كلمة المرور. لا يظهر لأي مستخدم آخر. يمكنك تركه فارغاً وربطه لاحقاً من الإعدادات، لكن دون بريد مرتبط لا يمكن استعادة الحساب.</small>
+        </label>
+        <label>كلمة المرور
+          <input id="auth-password" type="password" dir="ltr"
+                 autocomplete="current-password" required minlength="6">
+        </label>
+        <p id="auth-error" class="error"></p>
+        <button id="auth-submit" class="btn primary big" type="submit">تسجيل الدخول</button>
+      </form>
+      <div id="social-login" style="margin-top:14px">
+        <p class="tagline" style="margin:6px 0">أو تابع عبر</p>
+        <div style="display:flex;gap:10px">
+          <button id="login-facebook" class="btn" type="button" style="flex:1">فيسبوك</button>
+          <button id="login-twitter" class="btn" type="button" style="flex:1">X (تويتر)</button>
+        </div>
+        <p class="tagline" id="social-note" style="margin:8px 0 0"></p>
+      </div>
+      <button id="auth-forgot" class="link-btn">نسيت كلمة السر؟</button>
+      <button id="auth-toggle" class="link-btn">ليس عندك حساب؟ أنشئ حساباً</button>
+      <p class="app-version">الإصدار 1.2.26</p>
+
+      <!-- استعادة كلمة المرور بكود يصل إلى البريد المرتبط -->
+      <div id="forgot-box" class="hidden">
+        <h2 style="margin:8px 0">استعادة كلمة المرور</h2>
+        <p class="tagline" id="forgot-hint">اكتب اسم المستخدم أو بريدك الإلكتروني المرتبط بالحساب، وسنرسل إليه كود تحقق.</p>
+        <label>اسم المستخدم أو البريد الإلكتروني
+          <input id="forgot-id" dir="ltr" autocomplete="username" placeholder="mido">
+        </label>
+        <p id="forgot-error" class="error"></p>
+        <button id="forgot-send" class="btn primary big" type="button">إرسال كود التحقق</button>
+        <div id="forgot-code-wrap" class="hidden">
+          <label>كود التحقق (٦ أرقام)
+            <input id="forgot-code" dir="ltr" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{6,8}" maxlength="8" placeholder="123456">
+          </label>
+          <label>كلمة المرور الجديدة
+            <input id="forgot-newpass" type="password" dir="ltr"
+                   autocomplete="new-password" minlength="6">
+          </label>
+          <button id="forgot-verify" class="btn primary big" type="button">تأكيد الكود وتعيين كلمة المرور</button>
+          <p class="tagline">وصلتك رسالة فيها رابط بدل الكود؟ افتح الرابط وسيعيدك إلى التطبيق لتعيين كلمة مرور جديدة. تحقق أيضاً من مجلد الرسائل غير المرغوبة.</p>
+        </div>
+        <button id="forgot-back" class="link-btn">رجوع إلى تسجيل الدخول</button>
+      </div>
+
+      <!-- تعيين كلمة مرور جديدة بعد فتح رابط الاستعادة -->
+      <div id="recovery-box" class="hidden">
+        <h2 style="margin:8px 0">كلمة مرور جديدة</h2>
+        <p class="tagline">تحققنا من هويتك عبر بريدك. عيّن كلمة مرور جديدة لحسابك في هدره.</p>
+        <label>كلمة المرور الجديدة
+          <input id="recovery-pass" type="password" dir="ltr"
+                 autocomplete="new-password" minlength="6">
+        </label>
+        <p id="recovery-error" class="error"></p>
+        <button id="recovery-save" class="btn primary big" type="button">حفظ كلمة المرور والدخول</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- التطبيق -->
+  <section id="view-main" class="view hidden">
+    <main id="panes">
+      <!-- الدردشات -->
+      <div id="pane-chats" class="pane">
+        <header class="topbar">
+          <div class="brand"><img src="icons/icon-192.png" alt=""><span>هدره</span></div>
+          <div class="top-actions">
+            <button id="btn-theme" title="الوضع الليلي/النهاري">☀️</button>
+            <button id="btn-search-open" title="بحث">🔍</button>
+            <button id="btn-menu" title="القائمة">⋮</button>
+          </div>
+        </header>
+        <div id="main-menu" class="menu hidden">
+          <button data-act="new-group">مجموعة جديدة</button>
+          <button data-act="new-community">مجتمع جديد</button>
+          <button data-act="new-channel">قناة جديدة</button>
+          <button data-act="broadcast">قوائم البث</button>
+          <button data-act="linked">الأجهزة المرتبطة</button>
+          <button data-act="starred">⭐ الرسائل المميزة بنجمة</button>
+          <button data-act="archived">🗄️ المؤرشفة</button>
+          <button data-act="read-all">قراءة الكل</button>
+          <button data-act="settings">الإعدادات</button>
+        </div>
+        <div id="chat-select-bar" class="select-bar hidden"></div>
+        <div class="search-row">
+          <input id="chat-search" placeholder="اسأل هدره أو ابحث">
+        </div>
+        <div id="filter-chips">
+          <button data-filter="all" class="chip active">الكل</button>
+          <button data-filter="unread" class="chip">غير مقروءة</button>
+          <button data-filter="fav" class="chip">المفضلة</button>
+          <button data-filter="groups" class="chip">المجموعات</button>
+          <button data-filter="channels" class="chip">القنوات</button>
+        </div>
+        <button id="meta-ai-row" class="chat-row meta">
+          <span class="avatar meta-avatar">✨</span>
+          <span class="row-main"><b>Meta AI</b><small>اسأله أي شيء — مجاناً على meta.ai</small></span>
+          <span class="badge-free">مجاني</span>
+        </button>
+        <div id="chat-list"></div>
+        <button id="fab-new" title="محادثة جديدة">✚</button>
+      </div>
+
+      <!-- الحالات -->
+      <div id="pane-status" class="pane hidden">
+        <header class="topbar"><div class="brand"><span>الحالات</span></div></header>
+        <div id="notes-strip-wrap">
+          <div class="strip-title">الملاحظات</div>
+          <div id="notes-strip"></div>
+        </div>
+        <div class="my-status-wrap">
+        <div class="chat-row my-status-row">
+          <button id="my-status" class="my-status-main">
+            <span class="my-status-av-wrap" id="my-status-avatar-wrap"><span class="avatar">أنا</span></span>
+            <span class="row-main"><b>حالتي</b><small>اضغط لإضافة تحديث على الحالة</small></span>
+          </button>
+          <button id="my-status-add" class="plus-badge" title="إضافة حالة جديدة" aria-label="إضافة حالة جديدة">+</button>
+          <button id="my-status-menu" class="my-status-menu-btn" title="خيارات حالتي" aria-label="خيارات حالتي">⋮</button>
+        </div>
+        <div id="my-status-menu-box" class="st-my-menu hidden"></div>
+        </div>
+        <div id="status-list"></div>
+      </div>
+
+      <div id="pane-reels" class="pane hidden"></div>
+
+      <!-- المجتمعات / القنوات -->
+      <div id="pane-communities" class="pane hidden">
+        <header class="topbar"><div class="brand"><span>المجتمعات</span></div>
+          <div class="top-actions"><button id="btn-new-community" title="مجتمع جديد">✚</button></div>
+        </header>
+        <div class="strip-title">مجتمعات وقنوات للانضمام</div>
+        <div id="channel-list"></div>
+      </div>
+
+      <div id="pane-calls" class="pane hidden"></div>
+
+      <!-- الإعدادات -->
+      <div id="pane-settings" class="pane hidden">
+        <header class="topbar"><div class="brand"><span>الإعدادات</span></div></header>
+        <div id="settings-body"></div>
+        <p class="app-version">هدره — الإصدار 1.2.26</p>
+      </div>
+    </main>
+
+    <nav id="bottom-nav">
+      <span id="nav-pill" aria-hidden="true"></span>
+      <button data-pane="chats" class="active"><span>💬</span><i>الدردشات</i></button>
+      <button data-pane="status"><span>⭕</span><i>الحالات</i></button>
+      <button data-pane="reels"><span>🎬</span><i>الريلات</i></button>
+      <button data-pane="communities"><span>👥</span><i>المجتمعات</i></button>
+      <button data-pane="calls"><span>📞</span><i>المكالمات</i></button>
+      <button data-pane="settings"><span>⚙️</span><i>الإعدادات</i></button>
+    </nav>
+  </section>
+
+  <!-- شاشة محادثة -->
+  <section id="view-chat" class="view hidden">
+    <header class="topbar chat-head">
+      <button id="chat-back">→</button>
+      <span class="avatar" id="chat-avatar"></span>
+      <div class="row-main">
+        <b id="chat-title"></b>
+        <small id="chat-subtitle"></small>
+      </div>
+      <button id="chat-menu-btn">⋮</button>
+    </header>
+    <div id="chat-menu" class="menu hidden"></div>
+    <div id="msg-select-bar" class="select-bar hidden"></div>
+    <div id="pinned-bar" class="hidden"></div>
+    <div id="sched-bar" class="hidden"></div>
+    <div id="chat-banner" class="hidden"></div>
+    <div id="messages"></div>
+    <div id="reply-bar" class="hidden"></div>
+    <div id="rec-bar" class="hidden"></div>
+    <form id="composer">
+      <div id="composer-pill">
+        <button type="button" id="btn-emoji" title="إيموجي وملصقات">😊</button>
+        <input id="composer-input" placeholder="مراسلة" autocomplete="off">
+        <button type="button" id="btn-attach" title="إرفاق">📎</button>
+        <button type="button" id="btn-camera" title="كاميرا — اضغط مطولاً لتصوير فيديو">📷</button>
+      </div>
+      <input type="file" id="file-input" hidden>
+      <input type="file" id="camera-input" accept="image/*,video/*" capture="environment" hidden>
+      <button type="button" id="btn-voice" title="رسالة صوتية — اضغط مطولاً للتسجيل">🎙️</button>
+      <button type="submit" id="btn-send" class="hidden" title="إرسال">➤</button>
+    </form>
+  </section>
+
+  <div id="search-overlay" class="hidden"></div>
+  <!-- نوافذ -->
+  <div id="modal" class="hidden"><div id="modal-card"></div></div>
+  <div id="toast" class="hidden"></div>
+</div>
+<script defer src="js/vendor/supabase.js"></script>
+<script defer src="js/dist/app.js"></script>
+<script defer src="js/dist/reels.js"></script>
+<script defer src="js/dist/calls.js"></script>
+</body>
+</html>
