@@ -2344,7 +2344,7 @@
       box.querySelectorAll("[data-asug]").forEach((b) => b.onclick = () => sendAssistant(b.dataset.asug));
       return;
     }
-    box.innerHTML = assistantMsgs.map((m) => {
+    box.innerHTML = assistantMsgs.filter((m) => m.role !== "assistant" || m.body).map((m) => {
       const sources = Array.isArray(m.sources) && m.sources.length ? `<span class="assistant-sources">\u0627\u0644\u0645\u0635\u0627\u062F\u0631:<br>${m.sources.map((src, i) => `[${i + 1}] <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(src.title || src.url)}</a>`).join("<br>")}</span>` : "";
       return `<div class="msg ${m.role === "user" ? "out" : "in"}">${assistantTextHtml(m.body)}${sources}
       <span class="meta">${m.created_at ? fmtTime(m.created_at) : ""}</span></div>`;
@@ -2394,35 +2394,97 @@
     assistantMsgs.push({ role: "user", body: text, created_at: (/* @__PURE__ */ new Date()).toISOString() });
     renderAssistant();
     let reply = null, sources = [], remaining = null;
+    const draft = {
+      role: "assistant",
+      body: "",
+      sources: [],
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    let streamed = false;
     try {
-      const { data, error } = await sb.functions.invoke(
-        "hadrah-assistant",
-        { body: { message: text } }
-      );
-      if (error) {
-        let msg = "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u0627\u0644\u0622\u0646 \u2014 \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644 \u{1F33F}";
+      const { data: { session } } = await sb.auth.getSession();
+      const res = await fetch(SUPABASE_URL + "/functions/v1/hadrah-assistant", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: "Bearer " + (session ? session.access_token : SUPABASE_ANON_KEY)
+        },
+        body: JSON.stringify({ message: text, stream: true })
+      });
+      const ctype = res.headers.get("Content-Type") || "";
+      if (res.ok && ctype.includes("text/event-stream") && res.body) {
+        assistantMsgs.push(draft);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "", lastRender = 0;
+        for (; ; ) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf("\n\n")) >= 0) {
+            const event = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            for (const line of event.split("\n")) {
+              if (!line.startsWith("data:")) continue;
+              let obj = null;
+              try {
+                obj = JSON.parse(line.slice(5).trim());
+              } catch (e) {
+              }
+              if (!obj) continue;
+              if (obj.delta) {
+                draft.body += obj.delta;
+                streamed = true;
+              }
+              if (obj.done) {
+                sources = obj.sources || [];
+                remaining = typeof obj.remaining === "number" ? obj.remaining : null;
+              }
+              if (obj.error && obj.message && !draft.body) reply = obj.message;
+            }
+          }
+          const now = Date.now();
+          if (draft.body && now - lastRender > 80) {
+            lastRender = now;
+            renderAssistant();
+          }
+        }
+        if (draft.body) reply = draft.body;
+      } else {
+        let data = null;
         try {
-          const body = await error.context.json();
-          if (body && body.message) msg = body.message;
+          data = await res.json();
         } catch (e) {
         }
-        reply = msg;
-      } else {
-        reply = data.reply;
-        sources = data.sources || [];
-        remaining = typeof data.remaining === "number" ? data.remaining : null;
+        if (data && data.reply) {
+          reply = data.reply;
+          sources = data.sources || [];
+          remaining = typeof data.remaining === "number" ? data.remaining : null;
+        } else if (data && data.message) {
+          reply = data.message;
+        }
       }
     } catch (e) {
-      reply = "\u0644\u0627 \u0627\u062A\u0635\u0627\u0644 \u0628\u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A \u2014 \u062A\u062D\u0642\u0642 \u0645\u0646 \u0634\u0628\u0643\u062A\u0643 \u0648\u062C\u0631\u0651\u0628 \u0645\u0646 \u062C\u062F\u064A\u062F \u{1F33F}";
+      if (!streamed)
+        reply = "\u0644\u0627 \u0627\u062A\u0635\u0627\u0644 \u0628\u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A \u2014 \u062A\u062D\u0642\u0642 \u0645\u0646 \u0634\u0628\u0643\u062A\u0643 \u0648\u062C\u0631\u0651\u0628 \u0645\u0646 \u062C\u062F\u064A\u062F \u{1F33F}";
+      else if (draft.body) reply = draft.body;
     }
+    if (!reply) reply = "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u0627\u0644\u0622\u0646 \u2014 \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644 \u{1F33F}";
     assistantBusy = false;
     $("#assistant-send").disabled = false;
-    assistantMsgs.push({
-      role: "assistant",
-      body: reply,
-      sources,
-      created_at: (/* @__PURE__ */ new Date()).toISOString()
-    });
+    if (assistantMsgs[assistantMsgs.length - 1] === draft) {
+      draft.body = reply;
+      draft.sources = sources;
+    } else {
+      assistantMsgs.push({
+        role: "assistant",
+        body: reply,
+        sources,
+        created_at: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
     assistantRowPreview(reply);
     if (remaining !== null)
       $("#assistant-subtitle").textContent = `\u0645\u0633\u0627\u0639\u062F \u0646\u0635\u064A \u2014 \u062A\u0628\u0642\u0651\u0649 \u0644\u0643 ${remaining} \u0631\u0633\u0627\u0644\u0629 \u0627\u0644\u064A\u0648\u0645`;
