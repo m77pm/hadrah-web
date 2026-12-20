@@ -220,6 +220,10 @@
       closeChatView();
       return true;
     }
+    if (!$("#view-assistant").classList.contains("hidden")) {
+      closeAssistant();
+      return true;
+    }
     if (chatSelectMode) {
       exitChatSelect();
       return true;
@@ -2361,9 +2365,11 @@
     if (assistantMsgs.length)
       assistantRowPreview(assistantMsgs[assistantMsgs.length - 1].body);
   }
+  var assistantCloseTimer = null;
   async function openAssistant(prefill = "", autoSend = false) {
     if (!me) return toast("\u0633\u062C\u0651\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648\u0644\u0627\u064B");
     const view = $("#view-assistant");
+    clearTimeout(assistantCloseTimer);
     view.classList.remove("hidden");
     requestAnimationFrame(() => view.classList.add("open"));
     if (assistantMsgs === null) {
@@ -2380,9 +2386,16 @@
     input.focus();
   }
   function closeAssistant() {
+    var _a3;
     const view = $("#view-assistant");
     view.classList.remove("open");
-    setTimeout(() => view.classList.add("hidden"), 300);
+    (_a3 = $("#assistant-input")) == null ? void 0 : _a3.blur();
+    $("#view-main").classList.remove("hidden");
+    clearTimeout(assistantCloseTimer);
+    assistantCloseTimer = setTimeout(
+      () => view.classList.add("hidden"),
+      reducedMotion() ? 0 : 300
+    );
   }
   async function sendAssistant(raw) {
     const text = String(raw || "").trim();
