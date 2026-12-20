@@ -230,7 +230,7 @@
     }
     if (!$("#view-main").classList.contains("hidden")) {
       if (currentPane === "settings" && settingsView !== "main") {
-        settingsView = "main";
+        settingsView = settingsView === "profile-edit" ? "profile" : "main";
         renderSettings();
         return true;
       }
@@ -740,10 +740,10 @@
     const lang = st.language || localStorage.getItem("hadrah-lang") || "ar";
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "en" ? "ltr" : "rtl";
-    const labels = lang === "en" ? { chats: "Chats", status: "Status", reels: "Reels", communities: "Communities", calls: "Calls", settings: "Settings" } : { chats: "\u0627\u0644\u062F\u0631\u062F\u0634\u0627\u062A", status: "\u0627\u0644\u062D\u0627\u0644\u0627\u062A", reels: "\u0627\u0644\u0631\u064A\u0644\u0627\u062A", communities: "\u0627\u0644\u0645\u062C\u062A\u0645\u0639\u0627\u062A", calls: "\u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A", settings: "\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A" };
+    const labels = lang === "en" ? { chats: "Chats", status: "Status", reels: "Reels", communities: "Communities", calls: "Calls", settings: "Settings", friends: "Friends" } : { chats: "\u0627\u0644\u062F\u0631\u062F\u0634\u0627\u062A", status: "\u0627\u0644\u062D\u0627\u0644\u0627\u062A", reels: "\u0627\u0644\u0631\u064A\u0644\u0627\u062A", communities: "\u0627\u0644\u0645\u062C\u062A\u0645\u0639\u0627\u062A", calls: "\u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A", settings: "\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A", friends: "\u0627\u0644\u0623\u0635\u062F\u0642\u0627\u0621" };
     document.querySelectorAll("#bottom-nav button").forEach((b) => {
       const i = b.querySelector("i");
-      if (i) i.textContent = labels[b.dataset.pane] || i.textContent;
+      if (i) i.textContent = labels[b.dataset.pane || b.dataset.action] || i.textContent;
     });
     const fs = st.font_size || localStorage.getItem("hadrah-font") || "16";
     document.documentElement.style.fontSize = fs + "px";
@@ -2575,7 +2575,8 @@
   }
   $("#bottom-nav").addEventListener("click", (e) => {
     const b = e.target.closest("[data-pane]");
-    if (b) switchPane(b.dataset.pane);
+    if (b) return switchPane(b.dataset.pane);
+    if (e.target.closest("#nav-friends")) openFriendSearch();
   });
   PANE_ORDER.forEach((p, i) => {
     const el = $("#pane-" + p);
@@ -6159,7 +6160,7 @@ ${txt}`;
     if (settingsView !== "main") return renderSettingsSub(settingsView);
     const dark = document.documentElement.dataset.theme === "dark";
     $("#settings-body").innerHTML = `
-    <div class="profile-head">
+    <div class="profile-head" id="set-my-profile" role="button" tabindex="0" title="\u0645\u0644\u0641\u064A \u0627\u0644\u0634\u062E\u0635\u064A">
       ${avatarHtml(me)}
       <b style="font-size:1.3rem">${esc(me.display_name || me.username)}</b>
       <span class="username" dir="ltr">@${esc(me.username)}</span>
@@ -6192,6 +6193,7 @@ ${txt}`;
       };
     };
     go("#set-profile", "profile");
+    go("#set-my-profile", "profile");
     go("#set-account", "account");
     go("#set-privacy", "privacy");
     go("#set-applock", "applock");
@@ -6244,8 +6246,9 @@ ${txt}`;
     var _a3, _b, _c, _d;
     const body = $("#settings-body");
     if (view === "applock") return renderAppLockSettings(body);
-    if (view === "profile") {
-      body.innerHTML = subHead("\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A") + `
+    if (view === "profile") return renderOwnProfile(body);
+    if (view === "profile-edit") {
+      body.innerHTML = subHead("\u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A") + `
       <div class="profile-head">${avatarHtml(me)}
         <span class="username" dir="ltr">@${esc(me.username)}</span></div>
       <div style="padding:0 16px">
@@ -6257,7 +6260,13 @@ ${txt}`;
         <input type="file" id="pf-file" accept="image/*"></label>
       ${me.avatar_url ? `<button class="btn danger" id="pf-photo-del" style="width:100%;margin-bottom:12px">\u{1F5D1}\uFE0F \u062D\u0630\u0641 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0634\u062E\u0635\u064A\u0629</button>` : ""}
       <button class="btn primary" id="pf-save" style="width:100%">\u062D\u0641\u0638</button></div>`;
-      bindBack();
+      {
+        const b = $("#set-back");
+        if (b) b.onclick = () => {
+          settingsView = "profile";
+          renderSettings();
+        };
+      }
       $("#pf-save").onclick = async () => {
         const patch = {
           display_name: $("#pf-name").value.trim() || me.username,
@@ -6276,6 +6285,7 @@ ${txt}`;
         me = data;
         profilesCache.set(me.id, me);
         toast("\u062D\u064F\u0641\u0638 \u0627\u0644\u0645\u0644\u0641");
+        settingsView = "profile";
         renderSettings();
         loadChats();
         loadNotes();
@@ -6296,6 +6306,7 @@ ${txt}`;
         } catch (e) {
         }
         toast("\u062D\u064F\u0630\u0641\u062A \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0634\u062E\u0635\u064A\u0629");
+        settingsView = "profile";
         renderSettings();
         loadChats();
         loadNotes();
@@ -7703,6 +7714,182 @@ ${txt}`;
       const { error } = await sb.from("follows").delete().eq("follower_id", b.dataset.reqReject).eq("followee_id", me.id);
       toast(error ? "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0631\u0641\u0636: " + friendlyErr(error) : "\u0631\u064F\u0641\u0636 \u0627\u0644\u0637\u0644\u0628");
       openUserProfile(me.id);
+    });
+  }
+  async function discoverPeople(limit = 12) {
+    const [{ data: people }, { data: mine }, { data: followers }] = await Promise.all([
+      sb.from("profiles").select("*").neq("id", me.id).order("created_at", { ascending: false }).limit(60),
+      sb.from("follows").select("followee_id,status").eq("follower_id", me.id),
+      sb.from("follows").select("follower_id").eq("followee_id", me.id).eq("status", "accepted")
+    ]);
+    const followed = new Set((mine || []).map((r) => r.followee_id));
+    const followsMe = new Set((followers || []).map((r) => r.follower_id));
+    let blocked = /* @__PURE__ */ new Set();
+    try {
+      const { data } = await sb.from("blocks").select("blocked_id").eq("blocker_id", me.id);
+      blocked = new Set((data || []).map((r) => r.blocked_id));
+    } catch (e) {
+    }
+    const dismissed = new Set(JSON.parse(localStorage.getItem("hadrah-discover-dismissed") || "[]"));
+    return (people || []).filter((p) => !followed.has(p.id) && !blocked.has(p.id) && !dismissed.has(p.id)).sort((a, b) => (followsMe.has(b.id) ? 1 : 0) - (followsMe.has(a.id) ? 1 : 0)).slice(0, limit).map((p) => {
+      profilesCache.set(p.id, p);
+      return { p, followsMe: followsMe.has(p.id) };
+    });
+  }
+  function discoverCardsHtml(list) {
+    if (!list.length) return `<div class="empty">\u0644\u0627 \u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A \u062C\u062F\u064A\u062F\u0629 \u0627\u0644\u0622\u0646 \u2014 \u0627\u0628\u062D\u062B \u0628\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u0646 \u0632\u0631 \u{1F50D} \u0623\u0633\u0641\u0644 \u0627\u0644\u0634\u0627\u0634\u0629</div>`;
+    return `<div class="ig-discover">${list.map(({ p, followsMe }) => `
+    <div class="ig-card" data-card="${p.id}">
+      <button class="ig-card-x" data-dismiss="${p.id}" title="\u0625\u062E\u0641\u0627\u0621 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D" aria-label="\u0625\u062E\u0641\u0627\u0621 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D">\u2715</button>
+      <button class="ig-card-main" data-open-user="${p.id}">
+        ${avatarHtml(p)}
+        <b>${esc(p.display_name || p.username)}${isPrivateProfile(p) ? " \u{1F512}" : ""}</b>
+        <small dir="ltr">@${esc(p.username)}</small>
+        <small class="ig-card-hint">${followsMe ? "\u064A\u062A\u0627\u0628\u0639\u0643" : "\u0645\u0642\u062A\u0631\u062D \u0644\u0643"}</small>
+      </button>
+      <button class="ig-follow-btn" data-follow-user="${p.id}" data-follow-state="none">\u0645\u062A\u0627\u0628\u0639\u0629</button>
+    </div>`).join("")}</div>`;
+  }
+  function wireDiscover(box) {
+    if (!box) return;
+    box.querySelectorAll("[data-open-user]").forEach((b) => b.onclick = () => openUserProfile(b.dataset.openUser));
+    box.querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = () => {
+      const dismissed = new Set(JSON.parse(localStorage.getItem("hadrah-discover-dismissed") || "[]"));
+      dismissed.add(b.dataset.dismiss);
+      localStorage.setItem("hadrah-discover-dismissed", JSON.stringify([...dismissed].slice(-200)));
+      const card = box.querySelector(`[data-card="${b.dataset.dismiss}"]`);
+      if (card) card.remove();
+    });
+    box.querySelectorAll("[data-follow-user]").forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        const next = await toggleFollowUser(b.dataset.followUser, b.dataset.followState);
+        b.dataset.followState = next;
+        b.textContent = followBtnLabel(next);
+        b.classList.toggle("on", next !== "none");
+        b.disabled = false;
+      };
+    });
+  }
+  async function renderOwnProfile(body) {
+    body.innerHTML = `
+    <div class="topbar ig-topbar">
+      <button id="set-back" style="font-size:1.2rem">\u2192</button>
+      <div class="brand"><span dir="ltr">@${esc(me.username)}</span>${isPrivateProfile(me) ? " \u{1F512}" : ""}</div>
+      <button id="ig-share-top" title="\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A" aria-label="\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A">\u{1F517}</button>
+    </div>
+    <div class="ig-profile">
+      <div class="ig-head-row">
+        <button class="ig-avatar-wrap" id="ig-note" title="\u0645\u0644\u0627\u062D\u0638\u062A\u064A">
+          <span class="ig-note-bubble" id="ig-note-bubble">\u0634\u0627\u0631\u0643 \u0645\u0644\u0627\u062D\u0638\u0629\u2026</span>
+          ${avatarHtml(me)}
+        </button>
+        <div class="ig-stats" id="ig-stats">
+          <span><b>\u2026</b>\u0645\u0646\u0634\u0648\u0631</span><span><b>\u2026</b>\u0645\u062A\u0627\u0628\u0650\u0639</span><span><b>\u2026</b>\u0623\u062A\u0627\u0628\u0639</span>
+        </div>
+      </div>
+      <div class="ig-bio">
+        <b>${esc(me.display_name || me.username)}</b>
+        ${me.about ? `<p>${esc(me.about)}</p>` : ""}
+      </div>
+      <div class="ig-actions">
+        <button class="btn" id="ig-edit">\u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A</button>
+        <button class="btn" id="ig-share">\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0634\u062E\u0635\u064A</button>
+        <button class="btn ig-add-friend" id="ig-find" title="\u0628\u062D\u062B \u0627\u0644\u0623\u0635\u062F\u0642\u0627\u0621" aria-label="\u0628\u062D\u062B \u0627\u0644\u0623\u0635\u062F\u0642\u0627\u0621">\u{1F50D}</button>
+      </div>
+      <div id="ig-requests"></div>
+      <div class="ig-section-head"><b>\u0627\u0633\u062A\u0643\u0634\u0627\u0641 \u0627\u0644\u0623\u0634\u062E\u0627\u0635</b>
+        <button id="ig-discover-all">\u0639\u0631\u0636 \u0627\u0644\u0643\u0644</button></div>
+      <div id="ig-discover"><div class="empty">\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A\u2026</div></div>
+      <div class="ig-tabs"><span class="on" title="\u0627\u0644\u0631\u064A\u0644\u0627\u062A">\u{1F3AC}</span></div>
+      <div id="ig-grid"><div class="empty">\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0631\u064A\u0644\u0627\u062A\u064A\u2026</div></div>
+    </div>`;
+    bindBack();
+    $("#ig-edit").onclick = () => {
+      settingsView = "profile-edit";
+      renderSettings();
+    };
+    $("#ig-share").onclick = inviteFriend;
+    $("#ig-share-top").onclick = inviteFriend;
+    $("#ig-find").onclick = () => openFriendSearch();
+    $("#ig-discover-all").onclick = () => openFriendSearch();
+    let myNote = null;
+    $("#ig-note").onclick = () => noteModal(myNote);
+    loadFollowRequests($("#ig-requests"));
+    const [followers, following, reelsRes, noteRes, suggestions] = await Promise.all([
+      sb.from("follows").select("follower_id", { count: "exact", head: true }).eq("followee_id", me.id).eq("status", "accepted"),
+      sb.from("follows").select("followee_id", { count: "exact", head: true }).eq("follower_id", me.id).eq("status", "accepted"),
+      sb.from("reels").select("*").eq("user_id", me.id).order("created_at", { ascending: false }).limit(60),
+      sb.from("notes").select("*").eq("user_id", me.id).order("created_at", { ascending: false }).limit(1),
+      discoverPeople()
+    ]);
+    if (settingsView !== "profile" || !$("#ig-stats")) return;
+    myNote = (noteRes.data || [])[0] || null;
+    if (myNote == null ? void 0 : myNote.body) $("#ig-note-bubble").textContent = myNote.body;
+    else if (myNote == null ? void 0 : myNote.song_title) $("#ig-note-bubble").textContent = "\u{1F3B5} " + myNote.song_title;
+    const rows = reelsRes.data || [];
+    $("#ig-stats").innerHTML = `
+    <button data-ig-list="reels"><b>${rows.length}</b>\u0645\u0646\u0634\u0648\u0631</button>
+    <button data-ig-list="followers"><b>${followers.count || 0}</b>\u0645\u062A\u0627\u0628\u0650\u0639</button>
+    <button data-ig-list="following"><b>${following.count || 0}</b>\u0623\u062A\u0627\u0628\u0639</button>`;
+    document.querySelectorAll("[data-ig-list]").forEach((b) => b.onclick = () => {
+      if (b.dataset.igList !== "reels") followListModal(me.id, b.dataset.igList);
+    });
+    const discoverBox = $("#ig-discover");
+    discoverBox.innerHTML = discoverCardsHtml(suggestions);
+    wireDiscover(discoverBox);
+    const grid = $("#ig-grid");
+    grid.innerHTML = rows.length ? `<div class="pf-grid">${rows.map((r) => `
+        <button data-ig-reel="${r.id}">
+          ${r.cover_url ? `<img src="${esc(r.cover_url)}" alt="" loading="lazy">` : `<video src="${esc(r.media_url)}" muted playsinline preload="metadata"></video>`}
+          <small>\u{1F441} ${r.view_count || 0}</small>
+        </button>`).join("")}</div>` : `<div class="empty">\u0644\u0627 \u0645\u0646\u0634\u0648\u0631\u0627\u062A \u0628\u0639\u062F \u2014 \u0627\u0646\u0634\u0631 \u0623\u0648\u0644 \u0631\u064A\u0644 \u0645\u0646 \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u0631\u064A\u0644\u0627\u062A \u{1F3AC}</div>`;
+    grid.querySelectorAll("[data-ig-reel]").forEach((b) => b.onclick = () => {
+      const r = rows.find((x) => x.id === b.dataset.igReel);
+      if (!r) return;
+      openModal(`<video src="${esc(r.media_url)}" controls autoplay playsinline
+        style="width:100%;max-height:70dvh;border-radius:14px;background:#000"></video>
+      ${r.caption ? `<p style="line-height:1.8">${esc(r.caption)}</p>` : ""}
+      <div class="modal-actions"><button class="btn" id="m-close">\u0625\u063A\u0644\u0627\u0642</button></div>`);
+      $("#m-close").onclick = closeModal;
+    });
+  }
+  async function openFriendSearch() {
+    openModal(`<h3>\u{1F50D} \u0628\u062D\u062B \u0627\u0644\u0623\u0635\u062F\u0642\u0627\u0621</h3>
+    <label>\u0627\u0628\u062D\u062B \u0628\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0623\u0648 \u0627\u0644\u0627\u0633\u0645
+      <input type="text" id="friend-search" dir="ltr" placeholder="username" autocomplete="off">
+    </label>
+    <div id="friend-results"><div class="empty">\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0627\u0642\u062A\u0631\u0627\u062D\u0627\u062A\u2026</div></div>
+    <div class="modal-actions"><button class="btn" id="m-close">\u0625\u063A\u0644\u0627\u0642</button></div>`);
+    $("#m-close").onclick = closeModal;
+    const input = $("#friend-search");
+    input.focus();
+    const suggestions = await discoverPeople();
+    const box0 = $("#friend-results");
+    if (box0 && !input.value.trim()) {
+      box0.innerHTML = `<div class="strip-title" style="padding-inline:0">\u0627\u0633\u062A\u0643\u0634\u0627\u0641 \u0627\u0644\u0623\u0634\u062E\u0627\u0635</div>` + discoverCardsHtml(suggestions);
+      wireDiscover(box0);
+    }
+    let searchSeq2 = 0;
+    input.addEventListener("input", async () => {
+      const q = input.value.trim();
+      const seq = ++searchSeq2;
+      const box = $("#friend-results");
+      if (!box) return;
+      if (q.replace(/^@/, "").length < 2) {
+        box.innerHTML = `<div class="strip-title" style="padding-inline:0">\u0627\u0633\u062A\u0643\u0634\u0627\u0641 \u0627\u0644\u0623\u0634\u062E\u0627\u0635</div>` + discoverCardsHtml(suggestions);
+        wireDiscover(box);
+        return;
+      }
+      const people = await searchUsers(q);
+      if (seq !== searchSeq2 || !$("#friend-results")) return;
+      const states = /* @__PURE__ */ new Map();
+      if (people.length) {
+        const { data: mine } = await sb.from("follows").select("followee_id,status").eq("follower_id", me.id).in("followee_id", people.map((p) => p.id));
+        (mine || []).forEach((r) => states.set(r.followee_id, r.status));
+      }
+      box.innerHTML = people.map((p) => userRowHtml(p, states.get(p.id) || "none")).join("") || `<div class="empty">\u0644\u0627 \u0645\u0633\u062A\u062E\u062F\u0645 \u0628\u0647\u0630\u0627 \u0627\u0644\u0627\u0633\u0645 \u0628\u0639\u062F \u2014 \u062C\u0631\u0651\u0628 \u062C\u0632\u0621\u0627\u064B \u0645\u0646 \u0627\u0644\u0627\u0633\u0645</div>`;
+      wireUserRows(box);
     });
   }
   var SEARCH_FILTERS = [
