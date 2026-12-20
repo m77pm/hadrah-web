@@ -2029,6 +2029,7 @@
     return rows;
   }
   function renderChatList() {
+    assistantPreview();
     const list = $("#chat-list");
     renderChatSelectBar();
     const rows = visibleChats();
@@ -2304,18 +2305,157 @@
     <div class="modal-actions"><button class="btn primary" id="m-close">\u0641\u0647\u0645\u062A</button></div>`);
     $("#m-close").onclick = closeModal;
   }
-  $("#meta-ai-row").addEventListener("click", () => askMetaAI(""));
-  async function askMetaAI(question) {
-    const q = question || prompt("\u0627\u0633\u0623\u0644 Meta AI (\u0645\u062C\u0627\u0646\u064A \u2014 \u064A\u0641\u062A\u062D meta.ai):") || "";
-    if (q) {
-      try {
-        await navigator.clipboard.writeText(q);
-        toast("\u0646\u064F\u0633\u062E \u0633\u0624\u0627\u0644\u0643 \u2014 \u0627\u0644\u0635\u0642\u0647 \u0641\u064A Meta AI");
-      } catch (e) {
-      }
-    }
-    window.open("https://www.meta.ai/", "_blank");
+  var assistantMsgs = null;
+  var assistantBusy = false;
+  var assistantPreviewDone = false;
+  var ASSISTANT_SUGGESTIONS = [
+    "\u0644\u0645\u0627\u0630\u0627 \u0627\u0644\u0633\u0645\u0627\u0621 \u0632\u0631\u0642\u0627\u0621\u061F",
+    "\u0645\u0627 \u0645\u0639\u0646\u0649 \u0627\u0644\u0633\u0639\u0627\u062F\u0629 \u0628\u0631\u0623\u064A \u0627\u0644\u0641\u0644\u0627\u0633\u0641\u0629\u061F",
+    "\u0627\u0634\u0631\u062D \u0644\u064A \u0627\u0644\u062B\u0642\u0648\u0628 \u0627\u0644\u0633\u0648\u062F\u0627\u0621 \u0628\u0628\u0633\u0627\u0637\u0629",
+    "\u0623\u0639\u0637\u0646\u064A \u0646\u0635\u064A\u062D\u0629 \u0644\u062A\u0646\u0638\u064A\u0645 \u064A\u0648\u0645\u064A"
+  ];
+  function assistantRowPreview(text) {
+    const sub = $("#assistant-row-sub");
+    if (sub && text) sub.textContent = text.slice(0, 60);
   }
+  async function assistantPreview() {
+    if (assistantPreviewDone || !sb || !me) return;
+    assistantPreviewDone = true;
+    try {
+      const { data } = await sb.from("assistant_messages").select("body").eq("user_id", me.id).order("created_at", { ascending: false }).limit(1);
+      if (data && data[0]) assistantRowPreview(data[0].body);
+    } catch (e) {
+    }
+  }
+  function assistantTextHtml(text) {
+    return esc(text).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+  }
+  function renderAssistant() {
+    const box = $("#assistant-messages");
+    if (!box) return;
+    if (!assistantMsgs || !assistantMsgs.length) {
+      box.innerHTML = `<div class="assistant-welcome">
+      <span class="avatar meta-avatar">\u0647</span>
+      <b style="color:var(--text)">\u0623\u0647\u0644\u0627\u064B \u0628\u0643\u060C \u0623\u0646\u0627 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u2728</b><br>
+      \u0627\u0633\u0623\u0644\u0646\u064A \u0639\u0646 \u0623\u064A \u0634\u064A\u0621 \u0639\u0627\u0645 \u0623\u0648 \u0639\u0644\u0645\u064A \u0623\u0648 \u0641\u0644\u0633\u0641\u064A\u060C \u0623\u0648 \u062F\u0631\u062F\u0634 \u0645\u0639\u064A.
+      \u0623\u0646\u0627 \u0645\u0633\u0627\u0639\u062F \u0646\u0635\u064A \u0641\u0642\u0637 \u2014 \u0644\u0627 \u0623\u0646\u0634\u0626 \u0635\u0648\u0631\u0627\u064B \u0648\u0644\u0627 \u0623\u0643\u062A\u0628 \u0623\u0643\u0648\u0627\u062F\u0627\u064B.
+      <div class="assistant-chips">${ASSISTANT_SUGGESTIONS.map((q) => `<button data-asug="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+    </div>`;
+      box.querySelectorAll("[data-asug]").forEach((b) => b.onclick = () => sendAssistant(b.dataset.asug));
+      return;
+    }
+    box.innerHTML = assistantMsgs.map((m) => {
+      const sources = Array.isArray(m.sources) && m.sources.length ? `<span class="assistant-sources">\u0627\u0644\u0645\u0635\u0627\u062F\u0631:<br>${m.sources.map((src, i) => `[${i + 1}] <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(src.title || src.url)}</a>`).join("<br>")}</span>` : "";
+      return `<div class="msg ${m.role === "user" ? "out" : "in"}">${assistantTextHtml(m.body)}${sources}
+      <span class="meta">${m.created_at ? fmtTime(m.created_at) : ""}</span></div>`;
+    }).join("") + (assistantBusy ? `<div class="assistant-typing">\u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u064A\u0643\u062A\u0628\u2026</div>` : "");
+    box.scrollTop = box.scrollHeight;
+  }
+  async function loadAssistantHistory() {
+    if (!sb || !me) {
+      assistantMsgs = [];
+      return;
+    }
+    const { data, error } = await sb.from("assistant_messages").select("role,body,sources,created_at").eq("user_id", me.id).order("created_at", { ascending: false }).limit(100);
+    assistantMsgs = error ? [] : (data || []).reverse();
+    if (assistantMsgs.length)
+      assistantRowPreview(assistantMsgs[assistantMsgs.length - 1].body);
+  }
+  async function openAssistant(prefill = "", autoSend = false) {
+    if (!me) return toast("\u0633\u062C\u0651\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648\u0644\u0627\u064B");
+    const view = $("#view-assistant");
+    view.classList.remove("hidden");
+    requestAnimationFrame(() => view.classList.add("open"));
+    if (assistantMsgs === null) {
+      $("#assistant-messages").innerHTML = `<div class="empty">\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0645\u062D\u0627\u062F\u062B\u062A\u0643 \u0645\u0639 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u2026</div>`;
+      await loadAssistantHistory();
+    }
+    renderAssistant();
+    const input = $("#assistant-input");
+    if (prefill && autoSend) {
+      sendAssistant(prefill);
+      return;
+    }
+    if (prefill) input.value = prefill.slice(0, 2e3);
+    input.focus();
+  }
+  function closeAssistant() {
+    const view = $("#view-assistant");
+    view.classList.remove("open");
+    setTimeout(() => view.classList.add("hidden"), 300);
+  }
+  async function sendAssistant(raw) {
+    const text = String(raw || "").trim();
+    if (!text || assistantBusy || !sb || !me) return;
+    if (text.length > 2e3) return toast("\u0631\u0633\u0627\u0644\u062A\u0643 \u0637\u0648\u064A\u0644\u0629 \u2014 \u0627\u0644\u062D\u062F 2000 \u062D\u0631\u0641");
+    assistantBusy = true;
+    $("#assistant-send").disabled = true;
+    if (!assistantMsgs) assistantMsgs = [];
+    assistantMsgs.push({ role: "user", body: text, created_at: (/* @__PURE__ */ new Date()).toISOString() });
+    renderAssistant();
+    let reply = null, sources = [], remaining = null;
+    try {
+      const { data, error } = await sb.functions.invoke(
+        "hadrah-assistant",
+        { body: { message: text } }
+      );
+      if (error) {
+        let msg = "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u0627\u0644\u0622\u0646 \u2014 \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644 \u{1F33F}";
+        try {
+          const body = await error.context.json();
+          if (body && body.message) msg = body.message;
+        } catch (e) {
+        }
+        reply = msg;
+      } else {
+        reply = data.reply;
+        sources = data.sources || [];
+        remaining = typeof data.remaining === "number" ? data.remaining : null;
+      }
+    } catch (e) {
+      reply = "\u0644\u0627 \u0627\u062A\u0635\u0627\u0644 \u0628\u0627\u0644\u0625\u0646\u062A\u0631\u0646\u062A \u2014 \u062A\u062D\u0642\u0642 \u0645\u0646 \u0634\u0628\u0643\u062A\u0643 \u0648\u062C\u0631\u0651\u0628 \u0645\u0646 \u062C\u062F\u064A\u062F \u{1F33F}";
+    }
+    assistantBusy = false;
+    $("#assistant-send").disabled = false;
+    assistantMsgs.push({
+      role: "assistant",
+      body: reply,
+      sources,
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    assistantRowPreview(reply);
+    if (remaining !== null)
+      $("#assistant-subtitle").textContent = `\u0645\u0633\u0627\u0639\u062F \u0646\u0635\u064A \u2014 \u062A\u0628\u0642\u0651\u0649 \u0644\u0643 ${remaining} \u0631\u0633\u0627\u0644\u0629 \u0627\u0644\u064A\u0648\u0645`;
+    renderAssistant();
+  }
+  $("#assistant-row").addEventListener("click", () => openAssistant());
+  $("#assistant-back").addEventListener("click", closeAssistant);
+  $("#assistant-composer").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = $("#assistant-input");
+    const text = input.value;
+    input.value = "";
+    sendAssistant(text);
+  });
+  $("#assistant-menu-btn").addEventListener("click", () => {
+    openModal(`<h3>\u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u2728</h3>
+    <p style="line-height:1.9;color:var(--muted)">\u0645\u0633\u0627\u0639\u062F \u0646\u0635\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0639\u0627\u0645\u0629
+    \u0648\u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0648\u0627\u0644\u0641\u0644\u0633\u0641\u064A\u0629 \u0648\u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629 \u2014 \u0644\u0627 \u064A\u0646\u0634\u0626 \u0635\u0648\u0631\u0627\u064B \u0648\u0644\u0627 \u064A\u0643\u062A\u0628 \u0623\u0643\u0648\u0627\u062F\u0627\u064B.
+    \u062A\u0627\u0631\u064A\u062E\u0643 \u0645\u0639\u0647 \u062E\u0627\u0635 \u0628\u062D\u0633\u0627\u0628\u0643\u060C \u0648\u062D\u062F\u0651\u0643 25 \u0631\u0633\u0627\u0644\u0629 \u0641\u064A \u0627\u0644\u064A\u0648\u0645.</p>
+    <button class="pick-row" id="assistant-clear">\u{1F5D1}\uFE0F \u062D\u0630\u0641 \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629 \u0645\u0639 \u0627\u0644\u0645\u0633\u0627\u0639\u062F</button>
+    <div class="modal-actions"><button class="btn" id="m-close">\u0625\u063A\u0644\u0627\u0642</button></div>`);
+    $("#m-close").onclick = closeModal;
+    $("#assistant-clear").onclick = async () => {
+      if (!confirm("\u062D\u0630\u0641 \u0643\u0644 \u062A\u0627\u0631\u064A\u062E\u0643 \u0645\u0639 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647\u061F \u0644\u0627 \u064A\u0645\u0643\u0646 \u0627\u0644\u062A\u0631\u0627\u062C\u0639.")) return;
+      const { error } = await sb.from("assistant_messages").delete().eq("user_id", me.id);
+      closeModal();
+      if (error) return toast("\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u062D\u0630\u0641: " + friendlyErr(error));
+      assistantMsgs = [];
+      assistantRowPreview("\u0627\u0633\u0623\u0644\u0646\u064A \u0623\u064A \u0633\u0624\u0627\u0644 \u2014 \u0645\u062D\u0627\u062F\u062B\u0629 \u0646\u0635\u064A\u0629");
+      renderAssistant();
+      toast("\u062D\u064F\u0630\u0641 \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0645\u0633\u0627\u0639\u062F");
+    };
+  });
   var PANE_ORDER = ["chats", "status", "reels", "communities", "calls", "settings"];
   var reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   var isRtl = () => document.documentElement.dir !== "ltr";
@@ -3347,7 +3487,7 @@
     <button data-ms="forward" title="\u062A\u062D\u0648\u064A\u0644">\u27A1\uFE0F</button>
     <button data-ms="copy" title="\u0646\u0633\u062E">\u{1F4CB}</button>
     <button data-ms="pin" title="\u062A\u062B\u0628\u064A\u062A">\u{1F4CC}</button>
-    <button data-ms="meta" title="Meta AI">\u2728</button>
+    <button data-ms="meta" title="\u0627\u0633\u0623\u0644 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647">\u2728</button>
     <button data-ms="info" title="\u0645\u0639\u0644\u0648\u0645\u0627\u062A">\u2139\uFE0F</button>`;
     bar.querySelectorAll("[data-ms]").forEach((b) => b.onclick = async () => {
       const ids = [...selectedMsgs];
@@ -3380,7 +3520,7 @@
         renderPinnedBar();
         toast("\u{1F4CC} \u062B\u064F\u0628\u0651\u062A\u062A \u0627\u0644\u0631\u0633\u0627\u0644\u0629");
       }
-      if (a === "meta") askMetaAI(msgs.map((m) => msgText(m)).join("\n"));
+      if (a === "meta") openAssistant("\u0627\u0634\u0631\u062D \u0644\u064A \u0647\u0630\u0647 \u0627\u0644\u0631\u0633\u0627\u0644\u0629:\n" + msgs.map((m) => msgText(m)).join("\n"));
       if (a === "info" && msgs[0]) {
         const m = msgs[0];
         const sender = profilesCache.get(m.sender_id);
@@ -3454,7 +3594,7 @@
     <button class="pick-row" data-a="pin">\u{1F4CC} \u062A\u062B\u0628\u064A\u062A</button>
     ${m.kind === "text" || m.body ? `<button class="pick-row" data-a="translate">\u{1F310} ${translations[m.id] && shownTranslations.has(m.id) ? "\u0625\u062E\u0641\u0627\u0621 \u0627\u0644\u062A\u0631\u062C\u0645\u0629" : "\u062A\u0631\u062C\u0645\u0629"}</button>
     <button class="pick-row" data-a="remind">\u{1F514} \u0630\u0643\u0651\u0631\u0646\u064A \u0628\u0647\u0630\u0647 \u0627\u0644\u0631\u0633\u0627\u0644\u0629</button>` : ""}
-    <button class="pick-row" data-a="meta">\u0627\u0633\u0623\u0644 Meta AI</button>
+    <button class="pick-row" data-a="meta">\u2728 \u0627\u0633\u0623\u0644 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u0639\u0646\u0647\u0627</button>
     ${m.sender_id === me.id ? `<button class="pick-row" data-a="delete">\u{1F5D1}\uFE0F \u062D\u0630\u0641</button>` : ""}
     <div class="modal-actions"><button class="btn" id="m-close">\u0625\u063A\u0644\u0627\u0642</button></div>`);
     $("#m-close").onclick = closeModal;
@@ -3509,7 +3649,7 @@
         } else translateModal(m);
       }
       if (a === "remind") reminderModal(msgText(m) || previewText(m));
-      if (a === "meta") askMetaAI(msgText(m));
+      if (a === "meta") openAssistant("\u0627\u0634\u0631\u062D \u0644\u064A \u0647\u0630\u0647 \u0627\u0644\u0631\u0633\u0627\u0644\u0629:\n" + msgText(m));
       if (a === "delete") {
         await sb.from("messages").delete().eq("id", msgId);
         loadMessages();
@@ -5966,7 +6106,7 @@ ${txt}`;
     ${setRow("set-invite", "\u{1F517}", "\u0631\u0627\u0628\u0637 \u062F\u0639\u0648\u062A\u064A", "\u0631\u0627\u0628\u0637\u0643 \u0627\u0644\u0634\u062E\u0635\u064A: \u062A\u062D\u0645\u064A\u0644 + \u0645\u062D\u0627\u062F\u062B\u062A\u0643 \u0645\u0628\u0627\u0634\u0631\u0629")}
     ${setRow("set-share-app", "\u{1F4F2}", "\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u062A\u0637\u0628\u064A\u0642", "\u0631\u0627\u0628\u0637 \u062A\u062D\u0645\u064A\u0644 \u0647\u062F\u0631\u0647 \u0644\u0623\u064A \u0634\u062E\u0635 \u0628\u0639\u064A\u062F")}
     ${setRow("set-web", "\u{1F310}", "\u0646\u0633\u062E\u0629 \u0627\u0644\u0648\u064A\u0628", "\u0646\u0641\u0633 \u062D\u0633\u0627\u0628\u0643 \u0645\u0646 \u0627\u0644\u0645\u062A\u0635\u0641\u062D \u2014 m77pm.github.io/hadrah-web")}
-    ${setRow("set-meta", "\u2728", "\u0627\u0633\u0623\u0644 Meta AI", "\u0645\u062C\u0627\u0646\u064A \u0639\u0644\u0649 meta.ai")}
+    ${setRow("set-meta", "\u2728", "\u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647", "\u0645\u062D\u0627\u062F\u062B\u0629 \u0646\u0635\u064A\u0629 \u2014 \u0623\u0633\u0626\u0644\u0629 \u0639\u0627\u0645\u0629 \u0648\u0639\u0644\u0645\u064A\u0629 \u0648\u0641\u0644\u0633\u0641\u064A\u0629")}
     ${setRow("set-logout", "\u{1F6AA}", "\u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062E\u0631\u0648\u062C")}
     <div class="empty">\u0647\u062F\u0631\u0647 \u2014 \u0643\u0644\u0627\u0645\u0646\u0627 \u064A\u062C\u0645\u0639\u0646\u0627</div>`;
     const go = (id, view) => {
@@ -5989,7 +6129,7 @@ ${txt}`;
     go("#set-lang", "lang");
     go("#set-help", "help");
     go("#set-nearby", "nearby");
-    $("#set-meta").onclick = () => askMetaAI("");
+    $("#set-meta").onclick = () => openAssistant();
     $("#set-invite").onclick = inviteFriend;
     $("#set-share-app").onclick = shareApp;
     $("#set-web").onclick = async () => {
@@ -6708,7 +6848,7 @@ ${txt}`;
     if (view === "help") {
       body.innerHTML = subHead("\u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0629") + `<div class="faq" style="padding:0 16px">
       <h4>\u0643\u064A\u0641 \u0623\u0636\u064A\u0641 \u0635\u062F\u064A\u0642\u0627\u064B\u061F</h4><p>\u0627\u0636\u063A\u0637 \u271A \u0641\u064A \u0627\u0644\u062F\u0631\u062F\u0634\u0627\u062A \u0648\u0627\u0628\u062D\u062B \u0628\u0627\u0633\u0645 \u0645\u0633\u062A\u062E\u062F\u0645\u0647 \u2014 \u0644\u0627 \u0623\u0631\u0642\u0627\u0645 \u0647\u0648\u0627\u062A\u0641 \u0641\u064A \u0647\u062F\u0631\u0647.</p>
-      <h4>\u0647\u0644 Meta AI \u0645\u062C\u0627\u0646\u064A\u061F</h4><p>\u0646\u0639\u0645\u060C \u064A\u0641\u062A\u062D meta.ai \u0648\u064A\u0646\u0633\u062E \u0633\u0624\u0627\u0644\u0643 \u0644\u062A\u0644\u0635\u0642\u0647 \u0647\u0646\u0627\u0643\u060C \u0628\u0644\u0627 \u0643\u0644\u0641\u0629 \u0639\u0644\u0649 \u0647\u062F\u0631\u0647.</p>
+      <h4>\u0645\u0627 \u0647\u0648 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647\u061F</h4><p>\u0645\u062D\u0627\u062F\u062B\u0629 \u0646\u0635\u064A\u0629 \u0645\u062B\u0628\u062A\u0629 \u0623\u0639\u0644\u0649 \u0627\u0644\u062F\u0631\u062F\u0634\u0627\u062A \u062A\u0631\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0639\u0627\u0645\u0629 \u0648\u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0648\u0627\u0644\u0641\u0644\u0633\u0641\u064A\u0629 \u2014 \u0644\u0627 \u062A\u0646\u0634\u0626 \u0635\u0648\u0631\u0627\u064B \u0648\u0644\u0627 \u062A\u0643\u062A\u0628 \u0623\u0643\u0648\u0627\u062F\u0627\u064B\u060C \u0648\u062D\u062F\u0651\u0643 25 \u0631\u0633\u0627\u0644\u0629 \u064A\u0648\u0645\u064A\u0627\u064B \u0645\u062C\u0627\u0646\u0627\u064B. \u062A\u0627\u0631\u064A\u062E\u0643 \u0645\u0639\u0647 \u062E\u0627\u0635 \u0628\u062D\u0633\u0627\u0628\u0643 \u0648\u062A\u0633\u062A\u0637\u064A\u0639 \u062D\u0630\u0641\u0647 \u0645\u0646 \u22EE \u062F\u0627\u062E\u0644 \u0645\u062D\u0627\u062F\u062B\u062A\u0647.</p>
       <h4>\u0647\u0644 \u0645\u062D\u0627\u062F\u062B\u0627\u062A\u064A \u0645\u0634\u0641\u0651\u0631\u0629\u061F</h4><p>\u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0646\u0635\u064A\u0629 \u0641\u064A \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0627\u062A \u0627\u0644\u0641\u0631\u062F\u064A\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0637\u0631\u0641\u0627\u064B \u0644\u0637\u0631\u0641 \u0645\u062A\u0649 \u0643\u0627\u0646 \u0627\u0644\u0637\u0631\u0641\u0627\u0646 \u0639\u0644\u0649 \u0646\u0633\u062E\u0629 \u062D\u062F\u064A\u062B\u0629 \u2014 \u062A\u0631\u0649 \u{1F512} \u0648\u0631\u0642\u0645 \u0623\u0645\u0627\u0646 \u0641\u064A \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629. \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0648\u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0627\u062A \u0648\u0627\u0644\u0642\u0646\u0648\u0627\u062A \u063A\u064A\u0631 \u0645\u0634\u0641\u0651\u0631\u0629 \u0628\u0639\u062F\u060C \u0648\u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0642\u062F\u064A\u0645\u0629 \u062A\u0638\u0647\u0631 \u0628\u0639\u0644\u0627\u0645\u0629 \xAB\u063A\u064A\u0631 \u0645\u0634\u0641\u0651\u0631\u0629\xBB.</p>
       <h4>\u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629\u061F</h4><p>\u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A: \u0645\u0644\u0641 \u0645\u0634\u0641\u0651\u0631 \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631\u0643 \u064A\u0634\u0645\u0644 \u0631\u0633\u0627\u0626\u0644\u0643 \u0648\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u062A\u0634\u0641\u064A\u0631\u060C \u0645\u0639 \u0646\u0633\u062E\u0629 \u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0627\u062E\u062A\u064A\u0627\u0631\u064A\u0629. \u0628\u0644\u0627 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0627 \u064A\u064F\u0641\u062A\u062D \u0627\u0644\u0645\u0644\u0641.</p>
       <h4>\u0627\u0644\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629 \u0648\u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A\u061F</h4><p>\u0627\u0644\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629 \u0628\u0644\u0627 \u0625\u0646\u062A\u0631\u0646\u062A \u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u062F\u0627\u062E\u0644 \u062A\u0637\u0628\u064A\u0642 \u0623\u0646\u062F\u0631\u0648\u064A\u062F\u060C \u0648\u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0641\u064A \u062A\u0628\u0648\u064A\u0628\u0647\u0627 \u0627\u0644\u062E\u0627\u0635.</p>
@@ -7512,7 +7652,7 @@ ${txt}`;
     const recent = JSON.parse(localStorage.getItem("hadrah-recent-search") || "[]");
     ov.innerHTML = `
     <div class="s-head"><button id="search-back" style="font-size:1.25rem">\u2192</button>
-      <input id="search-input" placeholder="\u0627\u0633\u0623\u0644 Meta AI \u0623\u0648 \u0627\u0628\u062D\u062B" autocomplete="off"></div>
+      <input id="search-input" placeholder="\u0627\u0633\u0623\u0644 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u0623\u0648 \u0627\u0628\u062D\u062B" autocomplete="off"></div>
     <div class="s-chips">${SEARCH_FILTERS.map(([f, label]) => `<button class="chip ${searchFilter === f ? "active" : ""}" data-sfilter="${f}">${label}</button>`).join("")}</div>
     <div id="search-results">
       ${recent.length ? `<div class="strip-title" style="padding-inline:0">\u0639\u0645\u0644\u064A\u0627\u062A \u0628\u062D\u062B \u0623\u062E\u064A\u0631\u0629
@@ -7582,8 +7722,8 @@ ${txt}`;
     box.innerHTML = `<div class="empty">\u062C\u0627\u0631\u064D \u0627\u0644\u0628\u062D\u062B \u0641\u064A \u0643\u0644 \u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643\u2026</div>`;
     const metaRow = q ? `<button class="chat-row meta" id="search-meta">
       <span class="avatar meta-avatar">\u2728</span>
-      <span class="row-main"><b>\u0627\u0633\u0623\u0644 Meta AI</b><small>${esc(q)}</small></span>
-      <span class="badge-free">\u0645\u062C\u0627\u0646\u064A</span></button>` : "";
+      <span class="row-main"><b>\u0627\u0633\u0623\u0644 \u0645\u0633\u0627\u0639\u062F \u0647\u062F\u0631\u0647 \u2728</b><small>${esc(q)}</small></span>
+      <span class="badge-free">\u{1F4CC}</span></button>` : "";
     let peopleHtml = "";
     if (q.replace(/^@/, "").length >= 2 && searchFilter === "all") {
       const people = await searchUsers(q, 8);
@@ -7690,7 +7830,8 @@ ${txt}`;
     const meta = $("#search-meta");
     if (meta) meta.onclick = () => {
       saveRecentSearch(q);
-      askMetaAI(q);
+      closeSearchOverlay();
+      openAssistant(q, true);
     };
     const peopleBox = $("#search-people");
     if (peopleBox) wireUserRows(peopleBox);
@@ -8741,7 +8882,7 @@ ${txt}`;
     fmtDay,
     fmtTime,
     fmtSize,
-    askMetaAI,
+    openAssistant,
     loadChats,
     chatTitle,
     previewText,
