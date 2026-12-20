@@ -99,7 +99,7 @@
       </div>
       <button id="auth-forgot" class="link-btn">نسيت كلمة السر؟</button>
       <button id="auth-toggle" class="link-btn">ليس عندك حساب؟ أنشئ حساباً</button>
-      <p class="app-version">الإصدار 1.2.26</p>
+      <p class="app-version">الإصدار 1.2.27</p>
 
       <!-- استعادة كلمة المرور بكود يصل إلى البريد المرتبط -->
       <div id="forgot-box" class="hidden">
@@ -174,10 +174,10 @@
           <button data-filter="groups" class="chip">المجموعات</button>
           <button data-filter="channels" class="chip">القنوات</button>
         </div>
-        <button id="meta-ai-row" class="chat-row meta">
-          <span class="avatar meta-avatar">✨</span>
-          <span class="row-main"><b>Meta AI</b><small>اسأله أي شيء — مجاناً على meta.ai</small></span>
-          <span class="badge-free">مجاني</span>
+        <button id="assistant-row" class="chat-row meta">
+          <span class="avatar meta-avatar">ه</span>
+          <span class="row-main"><b>مساعد هدره ✨</b><small id="assistant-row-sub">اسألني أي سؤال — محادثة نصية</small></span>
+          <span class="badge-free">📌 مثبّت</span>
         </button>
         <div id="chat-list"></div>
         <button id="fab-new" title="محادثة جديدة">✚</button>
@@ -221,7 +221,7 @@
       <div id="pane-settings" class="pane hidden">
         <header class="topbar"><div class="brand"><span>الإعدادات</span></div></header>
         <div id="settings-body"></div>
-        <p class="app-version">هدره — الإصدار 1.2.26</p>
+        <p class="app-version">هدره — الإصدار 1.2.27</p>
       </div>
     </main>
 
@@ -266,6 +266,26 @@
       <input type="file" id="camera-input" accept="image/*,video/*" capture="environment" hidden>
       <button type="button" id="btn-voice" title="رسالة صوتية — اضغط مطولاً للتسجيل">🎙️</button>
       <button type="submit" id="btn-send" class="hidden" title="إرسال">➤</button>
+    </form>
+  </section>
+
+  <!-- مساعد هدره: محادثة نصية فقط -->
+  <section id="view-assistant" class="view hidden">
+    <header class="topbar chat-head">
+      <button id="assistant-back">→</button>
+      <span class="avatar meta-avatar">ه</span>
+      <div class="row-main">
+        <b>مساعد هدره ✨</b>
+        <small id="assistant-subtitle">مساعد نصي — أسئلة عامة وعلمية وفلسفية</small>
+      </div>
+      <button id="assistant-menu-btn" title="خيارات">⋮</button>
+    </header>
+    <div id="assistant-messages"></div>
+    <form id="assistant-composer">
+      <div id="assistant-pill">
+        <input id="assistant-input" placeholder="اسأل مساعد هدره…" autocomplete="off" maxlength="2000">
+      </div>
+      <button type="submit" id="assistant-send" title="إرسال">➤</button>
     </form>
   </section>
 
