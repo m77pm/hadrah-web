@@ -597,6 +597,7 @@
     renderSettings();
     subscribeGlobal();
     maybeAutoCloudBackup();
+    maybePromptCloudRestore();
     startScheduledLoop();
     registerPushToken();
     resumeLiveShare();
@@ -1361,7 +1362,7 @@
       const mode = localStorage.getItem("hadrah-cloud-auto") || "off";
       if (mode === "off" || localStorage.getItem("hadrah-cloud-backup") !== "1") return;
       const last = localStorage.getItem("hadrah-cloud-backup-at");
-      const dueMs = mode === "daily" ? 864e5 : 7 * 864e5;
+      const dueMs = mode === "daily" ? 864e5 : mode === "weekly" ? 7 * 864e5 : 30 * 864e5;
       if (last && Date.now() - new Date(last) < dueMs) return;
       const password = await readStoredBackupPassword();
       if (!password) return;
@@ -1370,6 +1371,39 @@
       fileObj.message_count = data.message_count;
       await uploadCloudBackup(fileObj);
       toast("\u2601\uFE0F \u0631\u064F\u0641\u0639\u062A \u0646\u0633\u062E\u062A\u0643 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B");
+    } catch (e) {
+    }
+  }
+  async function maybePromptCloudRestore() {
+    try {
+      if (!me) return;
+      const meta = await cloudBackupMeta();
+      if (!(meta == null ? void 0 : meta.at)) return;
+      const localAt = localStorage.getItem("hadrah-cloud-backup-at");
+      if (localAt && new Date(localAt) >= new Date(meta.at)) return;
+      const dismissed = localStorage.getItem("hadrah-restore-dismissed-" + me.id);
+      if (dismissed === meta.at) return;
+      openModal(`<h3>\u2601\uFE0F \u0648\u064F\u062C\u062F\u062A \u0646\u0633\u062E\u0629 \u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u0644\u062D\u0633\u0627\u0628\u0643</h3>
+      <p style="line-height:1.9">\u0644\u062F\u064A\u0643 \u0646\u0633\u062E\u0629 \u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0645\u0646
+      <b>${esc(fmtDay(meta.at))}</b>${meta.size ? " \xB7 \u062D\u062C\u0645\u0647\u0627 " + fmtSize(meta.size) : ""}.
+      \u0627\u0633\u062A\u0639\u0627\u062F\u062A\u0647\u0627 \u062A\u0639\u064A\u062F \u0631\u0633\u0627\u0626\u0644\u0643 \u0648\u0645\u0641\u062A\u0627\u062D \u062A\u0634\u0641\u064A\u0631\u0643 \u0648\u0625\u0639\u062F\u0627\u062F\u0627\u062A\u0643 \u0625\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632\u060C
+      \u0648\u0633\u062A\u062D\u062A\u0627\u062C \u0643\u0648\u062F \u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637 \u062B\u0645 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629.</p>
+      <p style="color:var(--muted);line-height:1.9">\u0623\u0648 \u062A\u062E\u0637\u064E\u0651 \u0648\u0627\u062F\u062E\u0644 \u0639\u0627\u062F\u064A\u0627\u064B \u2014
+      \u062A\u0633\u062A\u0637\u064A\u0639 \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0644\u0627\u062D\u0642\u0627\u064B \u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u2190 \u0627\u0644\u0646\u0633\u062E \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A \u0645\u062A\u0649 \u0634\u0626\u062A.</p>
+      <div class="modal-actions">
+        <button class="btn primary" id="bk-prompt-restore">\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0627\u0644\u0646\u0633\u062E\u0629</button>
+        <button class="btn" id="bk-prompt-skip">\u062A\u062E\u0637\u064A \u0648\u0627\u0644\u062F\u062E\u0648\u0644 \u0639\u0627\u062F\u064A\u0627\u064B</button>
+      </div>`);
+      $("#bk-prompt-skip").onclick = () => {
+        localStorage.setItem("hadrah-restore-dismissed-" + me.id, meta.at);
+        closeModal();
+      };
+      $("#bk-prompt-restore").onclick = () => {
+        closeModal();
+        settingsView = "backup";
+        switchPane("settings");
+        toast("\u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u062B\u0645 \u0627\u0636\u063A\u0637 \xAB\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0645\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u0629\xBB");
+      };
     } catch (e) {
     }
   }
@@ -6424,9 +6458,10 @@ ${txt}`;
         <span class="row-main"><b>\u0646\u0633\u062E \u062A\u0644\u0642\u0627\u0626\u064A \u062F\u0648\u0631\u064A</b>
         <small>\u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0625\u0646 \u062D\u0627\u0646 \u0627\u0644\u0648\u0642\u062A. \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0628\u0645\u0641\u062A\u0627\u062D \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 \u0641\u0642\u0637 \u0648\u0644\u0627 \u062A\u063A\u0627\u062F\u0631\u0647</small></span>
         <select id="bk-auto" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px">
-          <option value="off">\u0625\u064A\u0642\u0627\u0641</option>
+          <option value="off">\u064A\u062F\u0648\u064A\u0627\u064B \u0641\u0642\u0637</option>
           <option value="daily">\u064A\u0648\u0645\u064A\u0627\u064B</option>
           <option value="weekly">\u0623\u0633\u0628\u0648\u0639\u064A\u0627\u064B</option>
+          <option value="monthly">\u0634\u0647\u0631\u064A\u0627\u064B</option>
         </select></div>
       <p style="color:var(--muted)">\u0639\u0644\u0649 \u0647\u0627\u062A\u0641 \u062C\u062F\u064A\u062F: \u0633\u062C\u0651\u0644 \u062F\u062E\u0648\u0644\u0643 \u0628\u062D\u0633\u0627\u0628\u0643\u060C \u062B\u0645 \u0623\u0643\u0651\u062F \u0643\u0648\u062F\u0627\u064B \u064A\u0635\u0644
       \u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u060C \u062B\u0645 \u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u2014 \u0641\u062A\u0639\u0648\u062F \u0631\u0633\u0627\u0626\u0644\u0643 \u0648\u0645\u0641\u062A\u0627\u062D\u0643 \u0648\u0625\u0639\u062F\u0627\u062F\u0627\u062A\u0643.</p>
@@ -6479,10 +6514,10 @@ ${txt}`;
             return;
           }
           await storeBackupPassword(p);
-          toast("\u0633\u064A\u064F\u0646\u0633\u062E \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B " + (mode === "daily" ? "\u064A\u0648\u0645\u064A\u0627\u064B" : "\u0623\u0633\u0628\u0648\u0639\u064A\u0627\u064B") + " \u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u23F0");
+          toast("\u0633\u064A\u064F\u0646\u0633\u062E \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B " + (mode === "daily" ? "\u064A\u0648\u0645\u064A\u0627\u064B" : mode === "weekly" ? "\u0623\u0633\u0628\u0648\u0639\u064A\u0627\u064B" : "\u0634\u0647\u0631\u064A\u0627\u064B") + " \u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u23F0");
         } else {
           await forgetBackupPassword();
-          toast("\u0623\u064F\u0648\u0642\u0641 \u0627\u0644\u0646\u0633\u062E \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A \u0648\u0645\u064F\u0633\u062D\u062A \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0646 \u0627\u0644\u062C\u0647\u0627\u0632");
+          toast("\u0627\u0644\u0646\u0633\u062E \u064A\u062F\u0648\u064A\u0627\u064B \u0641\u0642\u0637 \u0627\u0644\u0622\u0646 \u2014 \u0645\u064F\u0633\u062D\u062A \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0646 \u0627\u0644\u062C\u0647\u0627\u0632");
         }
         localStorage.setItem("hadrah-cloud-auto", mode);
       };
