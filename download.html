@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>هدره — حمّل التطبيق</title>
+<meta name="description" content="هدره: تطبيق مراسلة عربي — محادثات ومجموعات وقنوات وحالات وريلات ومكالمات صوت وفيديو، بحساب اسم مستخدم بلا رقم هاتف.">
+<style>
+  :root{--bg:#121417;--surface:#1b1f24;--emerald:#12c48b;--gold:#e3b341;--text:#f5efe3;--muted:#9aa7a0}
+  *{box-sizing:border-box;margin:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,"Segoe UI",Tahoma,sans-serif;
+    min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:40px 20px 32px;text-align:center}
+  .icon{width:118px;height:118px;border-radius:28px;background:linear-gradient(145deg,#173b2e,#0d241c);
+    display:flex;align-items:center;justify-content:center;font-size:4.4rem;font-weight:800;color:var(--emerald);
+    border:2px solid rgba(227,179,65,.55);box-shadow:0 18px 44px rgba(0,0,0,.5)}
+  h1{font-size:2.6rem;margin:20px 0 4px}
+  .tag{color:var(--gold);font-weight:700;margin-bottom:8px}
+  .sub{color:var(--muted);line-height:1.9;max-width:430px}
+  .dl{display:inline-block;margin:28px 0 10px;background:var(--emerald);color:#06231a;
+    font-size:1.25rem;font-weight:800;text-decoration:none;padding:17px 46px;border-radius:999px;
+    box-shadow:0 12px 30px rgba(18,196,139,.35)}
+  .dl:active{transform:scale(.98)}
+  .meta{color:var(--muted);font-size:.9rem}
+  .card{background:var(--surface);border:1px solid rgba(255,255,255,.07);border-radius:20px;
+    padding:20px 22px;max-width:480px;width:100%;margin-top:26px;text-align:right}
+  .card h2{font-size:1.1rem;margin-bottom:12px;color:var(--emerald)}
+  .card li{line-height:2;color:var(--text)}
+  .card ol,.card ul{padding-inline-start:22px}
+  .card small{color:var(--muted)}
+  footer{margin-top:auto;padding-top:30px;color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+  <div class="icon">ه</div>
+  <h1>هدره</h1>
+  <div class="tag">كلامنا يجمعنا</div>
+  <p class="sub">تطبيق مراسلة عربي: محادثات ومجموعات وقنوات، حالات وريلات،
+    مكالمات صوت وفيديو، رسائل صوتية وملفات — بحساب اسم مستخدم، بلا رقم هاتف.</p>
+
+  <div class="card" id="invite-card" hidden style="text-align:center">
+    <h2>🔗 دعوة شخصية</h2>
+    <p style="line-height:1.9"><b id="invite-who" dir="ltr"></b> يدعوك إلى هدره!</p>
+    <p style="line-height:1.9;color:var(--muted)">عندك التطبيق؟ افتحه مباشرة لبدء المحادثة.
+      ما عندك؟ حمّله من الزر أسفل، أنشئ حسابك، ثم افتح رابط الدعوة هذا مجدداً
+      أو ابحث عن اسم المستخدم داخل التطبيق.</p>
+    <a class="dl" id="invite-open" href="#" style="font-size:1.05rem;padding:13px 34px">💬 افتح في هدره</a>
+  </div>
+
+  <a class="dl" href="./">🌐 افتح هدره على الويب</a>
+  <div class="meta">نفس حسابك من المتصفح مباشرة — بلا تثبيت</div>
+  <a class="dl" href="https://hqpfstrqeexznlkkxath.supabase.co/storage/v1/object/public/app/hadrah.apk" download
+     style="background:var(--surface);color:var(--emerald);border:2px solid var(--emerald);box-shadow:none">⬇️ حمّل هدره للأندرويد</a>
+  <div class="meta">الإصدار 1.2.26 · ملف APK مباشر · مجاناً</div>
+
+  <div class="card">
+    <h2>خطوات التثبيت</h2>
+    <ol>
+      <li>اضغط زر «حمّل هدره» وانتظر اكتمال تنزيل الملف.</li>
+      <li>افتح الملف المنزّل واضغط «تثبيت».</li>
+      <li>إذا طلب الهاتف السماح بالتثبيت من هذا المصدر، فعّل «السماح» ثم أكمل — هذا طبيعي لأن التطبيق يُثبَّت مباشرة خارج المتجر.</li>
+      <li>افتح هدره وأنشئ حساباً باسم مستخدم وكلمة مرور، بلا رقم هاتف.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>ماذا في هدره؟</h2>
+    <ul>
+      <li>💬 محادثات فردية ومجموعات وقنوات ومجتمعات</li>
+      <li>🎙️ رسائل صوتية مثل واتساب ومكالمات صوت وفيديو</li>
+      <li>⭕ حالات و🎬 ريلات قصيرة وملاحظات</li>
+      <li>📎 ملفات بأي امتداد ومشاركة قريبة بلا إنترنت</li>
+      <li>🌙 وضع ليلي ونهاري، وواجهة عربية كاملة</li>
+      <li>🔐 قفل التطبيق برمز وبصمة، و🏷️ ملصقات متحركة من صورك</li>
+    </ul>
+    <small>التحديثات: حمّل الملف من هذه الصفحة نفسها وثبّته فوق النسخة الحالية — حسابك ومحادثاتك تبقى كما هي.</small>
+  </div>
+
+  <footer>هدره — الإصدار 1.2.26</footer>
+<script>
+  // رابط دعوة شخصي: download.html?u=<username>
+  (function () {
+    var u = new URLSearchParams(location.search).get("u") || "";
+    u = u.toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(u)) return;
+    document.getElementById("invite-who").textContent = "@" + u;
+    document.getElementById("invite-open").href = "hadrah://u/" + u;
+    document.getElementById("invite-card").hidden = false;
+    document.title = "@" + u + " يدعوك إلى هدره";
+  })();
+</script>
+</body>
+</html>
