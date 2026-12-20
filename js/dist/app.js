@@ -592,9 +592,11 @@
       await ensureE2eeKey();
     } catch (e) {
     }
+    await restoreCachedChats();
     await Promise.all([loadChats(), loadNotes(), loadStatuses(), loadChannels(), loadChatLists()]);
     renderSettings();
     subscribeGlobal();
+    maybeAutoCloudBackup();
     startScheduledLoop();
     registerPushToken();
     resumeLiveShare();
@@ -788,14 +790,116 @@
   };
   function idbOpen() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open("hadrah-local", 1);
+      const req = indexedDB.open("hadrah-local", 2);
       req.onupgradeneeded = () => {
-        req.result.createObjectStore("keys");
-        req.result.createObjectStore("archive");
+        const db = req.result;
+        for (const store of ["keys", "archive", "chats", "messages", "profiles"])
+          if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
+  }
+  async function idbDelete(store, key) {
+    const db = await idbOpen();
+    return new Promise((resolve, reject) => {
+      const req = db.transaction(store, "readwrite").objectStore(store).delete(key);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function idbClear(store) {
+    const db = await idbOpen();
+    return new Promise((resolve, reject) => {
+      const req = db.transaction(store, "readwrite").objectStore(store).clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function idbCount(store) {
+    const db = await idbOpen();
+    return new Promise((resolve) => {
+      const req = db.transaction(store).objectStore(store).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
+    });
+  }
+  var stripForCache = (m) => {
+    if (!m) return null;
+    const { _plain, _pending, ...rest } = m;
+    return rest;
+  };
+  async function cacheChatsSnapshot() {
+    if (!me || !window.indexedDB) return;
+    try {
+      await idbPut("chats", me.id, {
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        entries: chats.map((e) => ({
+          chat: e.chat,
+          member: e.member,
+          others: e.others,
+          partner: e.partner || null,
+          last: stripForCache(e.last),
+          unread: e.unread,
+          memberCount: e.memberCount || null
+        }))
+      });
+      for (const p of profilesCache.values())
+        if (p == null ? void 0 : p.id) await idbPut("profiles", p.id, p);
+    } catch (e) {
+    }
+  }
+  async function restoreCachedChats() {
+    var _a3;
+    if (!me || !window.indexedDB || chats.length) return false;
+    try {
+      const snap = await idbGet("chats", me.id);
+      if (!((_a3 = snap == null ? void 0 : snap.entries) == null ? void 0 : _a3.length)) return false;
+      chats = snap.entries;
+      chats.forEach((e) => {
+        if (e.partner) profilesCache.set(e.partner.id, e.partner);
+      });
+      await decryptMessages(chats.map((c) => c.last).filter(Boolean));
+      renderChatList();
+      renderChips();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function cacheMessages(chatId, msgs) {
+    if (!me || !window.indexedDB) return;
+    try {
+      const keep = (msgs || []).filter((m) => m.id && !m.expires_at).slice(-300).map(stripForCache);
+      await idbPut(
+        "messages",
+        me.id + ":" + chatId,
+        { at: (/* @__PURE__ */ new Date()).toISOString(), msgs: keep }
+      );
+    } catch (e) {
+    }
+  }
+  async function restoreCachedMessages(chatId) {
+    var _a3;
+    if (!me || !window.indexedDB) return null;
+    try {
+      const snap = await idbGet("messages", me.id + ":" + chatId);
+      if (!((_a3 = snap == null ? void 0 : snap.msgs) == null ? void 0 : _a3.length)) return null;
+      const now = Date.now();
+      const msgs = snap.msgs.filter((m) => !m.expires_at || new Date(m.expires_at) > now);
+      await getProfiles(msgs.map((m) => m.sender_id));
+      await decryptMessages(msgs);
+      return msgs;
+    } catch (e) {
+      return null;
+    }
+  }
+  async function clearLocalCache() {
+    for (const store of ["chats", "messages", "profiles"])
+      try {
+        await idbClear(store);
+      } catch (e) {
+      }
   }
   async function idbGet(store, key) {
     const db = await idbOpen();
@@ -1112,6 +1216,8 @@
       cipher: "AES-256-GCM",
       created_at: data.created_at,
       owner_username: data.owner.username,
+      owner_id: data.owner.id,
+      message_count: data.message_count,
       salt: b64enc(salt),
       iv: b64enc(iv),
       ct: b64enc(ct)
@@ -1181,11 +1287,101 @@
   }
   var cloudBackupPath = () => me.id + "/backup.json";
   async function uploadCloudBackup(fileObj) {
-    const blob = new Blob([JSON.stringify(fileObj)], { type: "application/json" });
+    if ((fileObj == null ? void 0 : fileObj.format) !== "hadrah-backup" || !fileObj.ct || fileObj.chats)
+      throw new Error("refusing to upload non-encrypted backup");
+    const text = JSON.stringify(fileObj);
+    const blob = new Blob([text], { type: "application/json" });
     const { error } = await sb.storage.from("backups").upload(cloudBackupPath(), blob, { upsert: true, contentType: "application/json" });
     if (error) throw error;
     localStorage.setItem("hadrah-cloud-backup-at", (/* @__PURE__ */ new Date()).toISOString());
+    localStorage.setItem("hadrah-cloud-backup-size", String(blob.size));
+    localStorage.setItem("hadrah-cloud-backup-count", String(fileObj.message_count || 0));
+    return blob.size;
   }
+  async function cloudBackupMeta() {
+    var _a3;
+    try {
+      const { data } = await sb.storage.from("backups").list(me.id, { limit: 10 });
+      const f = (data || []).find((x) => x.name === "backup.json");
+      if (!f) return null;
+      return { at: f.updated_at || f.created_at, size: ((_a3 = f.metadata) == null ? void 0 : _a3.size) || null };
+    } catch (e) {
+      return null;
+    }
+  }
+  async function backupWrapKey() {
+    let key = await idbGet("keys", "backup-wrap-key").catch(() => null);
+    if (!key) {
+      key = await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+      await idbPut("keys", "backup-wrap-key", key);
+    }
+    return key;
+  }
+  async function storeBackupPassword(password) {
+    const key = await backupWrapKey();
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      new TextEncoder().encode(password)
+    );
+    await idbPut(
+      "keys",
+      "backup-password-wrapped",
+      { iv: b64enc(iv), ct: b64enc(ct) }
+    );
+  }
+  async function readStoredBackupPassword() {
+    try {
+      const wrapped = await idbGet("keys", "backup-password-wrapped");
+      if (!wrapped) return null;
+      const key = await backupWrapKey();
+      const pt = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64dec(wrapped.iv) },
+        key,
+        b64dec(wrapped.ct)
+      );
+      return new TextDecoder().decode(pt);
+    } catch (e) {
+      return null;
+    }
+  }
+  async function forgetBackupPassword() {
+    try {
+      await idbDelete("keys", "backup-password-wrapped");
+    } catch (e) {
+    }
+  }
+  async function maybeAutoCloudBackup() {
+    try {
+      const mode = localStorage.getItem("hadrah-cloud-auto") || "off";
+      if (mode === "off" || localStorage.getItem("hadrah-cloud-backup") !== "1") return;
+      const last = localStorage.getItem("hadrah-cloud-backup-at");
+      const dueMs = mode === "daily" ? 864e5 : 7 * 864e5;
+      if (last && Date.now() - new Date(last) < dueMs) return;
+      const password = await readStoredBackupPassword();
+      if (!password) return;
+      const data = await collectBackupData();
+      const fileObj = await encryptBackupFile(data, password);
+      fileObj.message_count = data.message_count;
+      await uploadCloudBackup(fileObj);
+      toast("\u2601\uFE0F \u0631\u064F\u0641\u0639\u062A \u0646\u0633\u062E\u062A\u0643 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B");
+    } catch (e) {
+    }
+  }
+  var backupStrength = (p) => {
+    let score = 0;
+    if (p.length >= 8) score++;
+    if (p.length >= 12) score++;
+    if (/[a-z]/.test(p) && /[A-Z]/.test(p)) score++;
+    if (/\d/.test(p)) score++;
+    if (/[^A-Za-z0-9]/.test(p)) score++;
+    return score <= 2 ? ["\u0636\u0639\u064A\u0641\u0629", "\u0627\u062C\u0639\u0644\u0647\u0627 \u0623\u0637\u0648\u0644 \u0648\u0623\u0636\u0641 \u0623\u0631\u0642\u0627\u0645\u0627\u064B \u0648\u0631\u0645\u0632\u0627\u064B"] : score === 3 ? ["\u0645\u062A\u0648\u0633\u0637\u0629", "\u0623\u0637\u0648\u0644 \u0642\u0644\u064A\u0644\u0627\u064B \u062A\u0635\u0628\u062D \u0642\u0648\u064A\u0629"] : ["\u0642\u0648\u064A\u0629 \u2713", "\u0645\u0645\u062A\u0627\u0632\u0629 \u2014 \u0627\u062D\u0641\u0638\u0647\u0627 \u0641\u064A \u0645\u0643\u0627\u0646 \u0622\u0645\u0646"];
+  };
   async function downloadCloudBackup() {
     const { data, error } = await sb.storage.from("backups").download(cloudBackupPath());
     if (error || !data) throw error || new Error("no-backup");
@@ -1628,7 +1824,11 @@
     if (currentChat) renderMessages();
   }
   async function loadChats() {
-    const { data: members } = await sb.from("chat_members").select("*, chats(*)").eq("user_id", me.id);
+    const { data: members, error: membersErr } = await sb.from("chat_members").select("*, chats(*)").eq("user_id", me.id);
+    if (membersErr || !members) {
+      if (!chats.length) await restoreCachedChats();
+      return;
+    }
     const rows = (members || []).filter((m) => m.chats);
     const chatIds = rows.map((m) => m.chat_id);
     let others = [];
@@ -1669,6 +1869,7 @@
     });
     renderChatList();
     renderChips();
+    cacheChatsSnapshot();
   }
   function chatTitle(entry) {
     var _a3, _b;
@@ -2530,7 +2731,19 @@
   }
   $("#chat-back").addEventListener("click", closeChatView);
   async function loadMessages() {
-    const { data } = await sb.from("messages").select("*").eq("chat_id", currentChat.chat.id).order("created_at", { ascending: true }).limit(300);
+    const chatIdAtStart = currentChat.chat.id;
+    if (!currentMessages.length) {
+      const cached = await restoreCachedMessages(chatIdAtStart);
+      if (cached && (currentChat == null ? void 0 : currentChat.chat.id) === chatIdAtStart) {
+        currentMessages = cached;
+        renderMessages();
+      }
+    }
+    const { data, error: msgsErr } = await sb.from("messages").select("*").eq("chat_id", currentChat.chat.id).order("created_at", { ascending: true }).limit(300);
+    if (msgsErr || !data) {
+      if (currentMessages.length) toast("\u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u2014 \u062A\u0642\u0631\u0623 \u0646\u0633\u062E\u0629 \u062C\u0647\u0627\u0632\u0643 \u0627\u0644\u0645\u062D\u0644\u064A\u0629 \u{1F4F4}");
+      return;
+    }
     const cleared = currentChat.member.cleared_at ? new Date(currentChat.member.cleared_at) : null;
     const now = Date.now();
     currentMessages = (data || []).filter((m) => (!cleared || new Date(m.created_at) > cleared) && (!m.expires_at || new Date(m.expires_at) > now));
@@ -2563,6 +2776,8 @@
     await decryptMessages(currentMessages);
     renderMessages();
     renderPinnedBar();
+    cacheMessages(currentChat.chat.id, currentMessages);
+    currentMessages.forEach((m) => maybeAutoSaveMedia(m));
   }
   function ticksFor(m) {
     if (m.sender_id !== me.id) return "";
@@ -3346,19 +3561,37 @@
   function gallerySaveOn() {
     return localStorage.getItem("hadrah-save-gallery") !== "0";
   }
+  var MEDIA_FOLDER = {
+    image: "Images",
+    video: "Video",
+    voice: "Audio",
+    file: "Documents",
+    sticker: "Stickers",
+    gif: "Stickers",
+    status: "Statuses"
+  };
   function mediaFileName(m) {
     if (m.file_name) return m.file_name;
-    const ext = m.kind === "video" ? "mp4" : "jpg";
+    const ext = m.kind === "video" ? "mp4" : m.kind === "voice" ? "m4a" : m.kind === "sticker" || m.kind === "gif" ? "webp" : "jpg";
     return `HADRAH-${m.id || Date.now()}.${ext}`;
   }
+  function mediaMime(m) {
+    return m.kind === "video" ? "video/mp4" : m.kind === "voice" ? "audio/mp4" : m.kind === "sticker" || m.kind === "gif" ? "image/webp" : m.kind === "file" ? "application/octet-stream" : (m.file_name || "").endsWith(".mp4") ? "video/mp4" : "image/jpeg";
+  }
   function saveMediaToGallery(m, manual) {
-    if (!m || !["image", "video"].includes(m.kind) || !m.media_url) return;
-    if (window.HadrahMedia && window.HadrahMedia.saveFromUrl) {
-      window.HadrahMedia.saveFromUrl(
+    if (!m || !MEDIA_FOLDER[m.kind] || !m.media_url) return;
+    if (window.HadrahMedia && window.HadrahMedia.saveToFolder) {
+      window.HadrahMedia.saveToFolder(
         m.media_url,
         mediaFileName(m),
-        m.kind === "video" ? "video/mp4" : "image/jpeg"
+        mediaMime(m),
+        MEDIA_FOLDER[m.kind]
       );
+      if (manual) toast("\u062C\u0627\u0631\u064D \u0627\u0644\u062D\u0641\u0638 \u0641\u064A \u0645\u062C\u0644\u062F \u0647\u062F\u0631\u0647\u2026");
+      return;
+    }
+    if (window.HadrahMedia && window.HadrahMedia.saveFromUrl) {
+      window.HadrahMedia.saveFromUrl(m.media_url, mediaFileName(m), mediaMime(m));
       if (manual) toast("\u062C\u0627\u0631\u064D \u0627\u0644\u062D\u0641\u0638 \u0641\u064A \u0627\u0644\u0645\u0639\u0631\u0636\u2026");
       return;
     }
@@ -3372,7 +3605,8 @@
     }
   }
   function maybeAutoSaveMedia(m) {
-    if (lowData || !gallerySaveOn() || !m || !["image", "video"].includes(m.kind) || !m.media_url || !m.id) return;
+    if (lowData || !gallerySaveOn() || !m || !MEDIA_FOLDER[m.kind] || !m.media_url || !m.id) return;
+    if (m.created_at && Date.now() - new Date(m.created_at) > 864e5) return;
     let saved = [];
     try {
       saved = JSON.parse(localStorage.getItem("hadrah-gallery-saved") || "[]");
@@ -3382,9 +3616,17 @@
     saved.push(m.id);
     localStorage.setItem(
       "hadrah-gallery-saved",
-      JSON.stringify(saved.slice(-500))
+      JSON.stringify(saved.slice(-1e3))
     );
     saveMediaToGallery(m, false);
+  }
+  function maybeSaveStatusMedia(st) {
+    if (!st || !["image", "video"].includes(st.kind) || !st.media_url) return;
+    maybeAutoSaveMedia({
+      ...st,
+      kind: "status",
+      file_name: `STATUS-${st.id}.${st.kind === "video" ? "mp4" : "jpg"}`
+    });
   }
   window.__hadrahMediaEvent = (json) => {
     let ev;
@@ -3393,7 +3635,7 @@
     } catch (e) {
       return;
     }
-    if (ev.type === "saved") toast("\u062D\u064F\u0641\u0638 \u0641\u064A " + (ev.message || "\u0627\u0644\u0645\u0639\u0631\u0636"));
+    if (ev.type === "saved") toast("\u062D\u064F\u0641\u0638 \u0641\u064A " + (ev.message || "\u0645\u062C\u0644\u062F \u0647\u062F\u0631\u0647"));
     else if (ev.type === "error") toast("\u26A0\uFE0F " + (ev.message || "\u062A\u0639\u0630\u0631 \u0627\u0644\u062D\u0641\u0638"));
   };
   var activeUpload = null;
@@ -5159,9 +5401,12 @@
       const st = list[i];
       const p = profilesCache.get(st.user_id) || me;
       liked = false;
-      if (!isMine) sb.from("status_views").upsert({ status_id: st.id, viewer_id: me.id }).then(() => {
-      }, () => {
-      });
+      if (!isMine) {
+        sb.from("status_views").upsert({ status_id: st.id, viewer_id: me.id }).then(() => {
+        }, () => {
+        });
+        maybeSaveStatusMedia(st);
+      }
       sb.from("status_likes").select("user_id").eq("status_id", st.id).then(({ data: likes }) => {
         liked = (likes || []).some((x) => x.user_id === me.id);
         const lk2 = $("#st-like");
@@ -6099,14 +6344,36 @@ ${txt}`;
         <span class="row-main"><b>\u062A\u0648\u0641\u064A\u0631 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A</b><small>\u0636\u063A\u0637 \u0627\u0644\u0635\u0648\u0631 \u0648\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0642\u0628\u0644 \u0627\u0644\u0631\u0641\u0639 \xB7 \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0648\u0627\u0644\u062D\u0627\u0644\u0627\u062A \u0648\u0627\u0644\u0631\u064A\u0644\u0627\u062A \u0648\u0627\u0644\u0635\u0648\u0631 \u0627\u0644\u0634\u062E\u0635\u064A\u0629 \u0644\u0627 \u062A\u064F\u0646\u0632\u064E\u0651\u0644 \u0625\u0644\u0627 \u0628\u0636\u063A\u0637\u0643 \xB7 \u0644\u0627 \u062A\u0634\u063A\u064A\u0644 \u062A\u0644\u0642\u0627\u0626\u064A \xB7 \u0633\u0642\u0641 \u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0623\u062E\u0641\u0636 (\u0641\u064A\u062F\u064A\u0648 320p) \xB7 \u0644\u0627 \u062D\u0641\u0638 \u062A\u0644\u0642\u0627\u0626\u064A \u0641\u064A \u0627\u0644\u0645\u0639\u0631\u0636</small></span>${switchHtml(lowData)}</button>
       <button class="set-row" id="set-gallery-save">
         <span class="ic">\u{1F5BC}\uFE0F</span>
-        <span class="row-main"><b>\u062D\u0641\u0638 \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0641\u064A \u0627\u0644\u0645\u0639\u0631\u0636</b><small>\u0627\u0644\u0635\u0648\u0631 \u0648\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u0648\u0627\u0644\u0645\u0633\u062A\u0644\u0645\u0629 \u062A\u064F\u062D\u0641\u0638 \u0641\u064A \u0627\u0644\u0627\u0633\u062A\u0648\u062F\u064A\u0648 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B</small></span>${switchHtml(gallerySaveOn())}</button>
-      <div id="storage-info" style="padding:16px;line-height:2;color:var(--muted)">\u062C\u0627\u0631\u064D \u062D\u0633\u0627\u0628 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645\u2026</div>`;
+        <span class="row-main"><b>\u062D\u0641\u0638 \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0641\u064A \u0645\u062C\u0644\u062F\u0627\u062A \u0647\u062F\u0631\u0647</b><small>\u0645\u062B\u0644 \u0648\u0627\u062A\u0633\u0627\u0628: Android/media/app.hadrah/Hadrah \u062B\u0645 Images \u0648Video \u0648Audio \u0648Documents \u0648Stickers \u0648Statuses \u2014 \u0627\u0644\u062D\u062F\u064A\u062B\u0629 \u0641\u0642\u0637\u060C \u0648\u0627\u0644\u0635\u0648\u0631 \u0648\u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u062A\u0638\u0647\u0631 \u0641\u064A \u0627\u0644\u0627\u0633\u062A\u0648\u062F\u064A\u0648 \u0623\u064A\u0636\u0627\u064B. \u062A\u064F\u0645\u0633\u062D \u0627\u0644\u0645\u062C\u0644\u062F\u0627\u062A \u0639\u0646\u062F \u062D\u0630\u0641 \u0627\u0644\u062A\u0637\u0628\u064A\u0642</small></span>${switchHtml(gallerySaveOn())}</button>
+      <div style="padding:16px;line-height:2;color:var(--muted)">
+        <b style="color:var(--text)">\u{1F4BE} \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0639\u0644\u0649 \u062C\u0647\u0627\u0632\u0643 \u0623\u0648\u0644\u0627\u064B</b><br>
+        \u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643 \u0648\u0631\u0633\u0627\u0626\u0644\u0643 \u0645\u062D\u0641\u0648\u0638\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 (IndexedDB) \u0648\u062A\u064F\u0642\u0631\u0623 \u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644\u060C
+        \u0648\u0627\u0644\u062E\u0627\u062F\u0645 \u064A\u0632\u0627\u0645\u0646\u0647\u0627 \u0628\u064A\u0646 \u0623\u062C\u0647\u0632\u062A\u0643 \u0648\u064A\u0631\u062D\u0651\u0644 \u0627\u0644\u062C\u062F\u064A\u062F \u0645\u0646\u0647\u0627. \u0628\u0635\u062F\u0642: \u0627\u0644\u062E\u0627\u062F\u0645 \u064A\u062D\u062A\u0641\u0638
+        \u062D\u0627\u0644\u064A\u0627\u064B \u0628\u0646\u0633\u062E\u0629 \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0644\u0644\u0645\u0632\u0627\u0645\u0646\u0629 \u0648\u0627\u0644\u0646\u0633\u062E \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A \u2014 \u0627\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629 \u0637\u0631\u0641\u0627\u064B
+        \u0644\u0637\u0631\u0641 \u062A\u0628\u0642\u0649 \u0645\u0634\u0641\u0651\u0631\u0629 \u0639\u0646\u062F\u0647 \u0648\u0644\u0627 \u064A\u0642\u0631\u0623\u0647\u0627\u060C \u0648\u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0631\u0648\u0627\u0628\u0637\u0647\u0627 \u063A\u064A\u0631 \u0642\u0627\u0628\u0644\u0629 \u0644\u0644\u062A\u062E\u0645\u064A\u0646
+        \u0644\u0643\u0646\u0647\u0627 \u063A\u064A\u0631 \u0645\u0634\u0641\u0651\u0631\u0629. \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0630\u0627\u062A\u064A\u0629 \u0627\u0644\u0627\u062E\u062A\u0641\u0627\u0621 \u0644\u0627 \u062A\u064F\u062D\u0641\u0638 \u0641\u064A \u0646\u0633\u062E\u0629 \u062C\u0647\u0627\u0632\u0643 \u0623\u0628\u062F\u0627\u064B\u060C
+        \u0648\u062A\u062E\u062A\u0641\u064A \u0645\u0646 \u0627\u0644\u062E\u0627\u062F\u0645 \u0639\u0646\u062F \u0627\u0646\u062A\u0647\u0627\u0621 \u0645\u0624\u0642\u0651\u062A\u0647\u0627. \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u0633\u0644\u0651\u0645\u0629 \u0628\u0639\u062F \u062A\u0628\u0642\u0649
+        \u0641\u064A \u0637\u0627\u0628\u0648\u0631 \u0627\u0644\u0625\u0631\u0633\u0627\u0644 \u0639\u0644\u0649 \u062C\u0647\u0627\u0632\u0643 \u062D\u062A\u0649 \u064A\u0639\u0648\u062F \u0627\u0644\u0627\u062A\u0635\u0627\u0644.
+      </div>
+      <div id="storage-info" style="padding:0 16px;line-height:2;color:var(--muted)">\u062C\u0627\u0631\u064D \u062D\u0633\u0627\u0628 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645\u2026</div>
+      <div style="padding:12px 16px">
+        <button class="btn danger" id="set-clear-cache" style="width:100%">\u{1F9F9} \u0645\u0633\u062D \u0646\u0633\u062E\u0629 \u0627\u0644\u062C\u0647\u0627\u0632 \u0627\u0644\u0645\u062D\u0644\u064A\u0629</button>
+        <small style="color:var(--muted);line-height:1.8;display:block;margin-top:8px">
+        \u064A\u0645\u0633\u062D \u0643\u0627\u0634 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0627\u062A \u0648\u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0645\u0646 \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 \u0641\u0642\u0637 \u2014 \u062D\u0633\u0627\u0628\u0643 \u0648\u0631\u0633\u0627\u0626\u0644\u0643 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645
+        \u0648\u0645\u062C\u0644\u062F\u0627\u062A \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0644\u0627 \u062A\u064F\u0645\u0633\u060C \u0648\u0633\u062A\u064F\u0639\u0627\u062F \u0627\u0644\u0645\u0632\u0627\u0645\u0646\u0629 \u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0645\u062A\u0635\u0644\u0627\u064B.</small>
+      </div>`;
       bindBack();
       $("#set-gallery-save").onclick = () => {
         localStorage.setItem("hadrah-save-gallery", gallerySaveOn() ? "0" : "1");
         renderSettings();
       };
       $("#set-lowdata").onclick = () => setLowData(!lowData);
+      $("#set-clear-cache").onclick = async () => {
+        if (!confirm("\u0645\u0633\u062D \u0646\u0633\u062E\u0629 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0627\u062A \u0648\u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0645\u0646 \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 \u0641\u0642\u0637\u061F")) return;
+        await clearLocalCache();
+        toast("\u0645\u064F\u0633\u062D\u062A \u0646\u0633\u062E\u0629 \u0627\u0644\u062C\u0647\u0627\u0632 \u2014 \u0633\u062A\u064F\u0632\u0627\u0645\u0646 \u0645\u0646 \u062C\u062F\u064A\u062F \u0639\u0646\u062F \u0627\u0644\u0627\u062A\u0635\u0627\u0644");
+        renderSettings();
+      };
       (async () => {
         var _a4;
         let est = "\u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0645\u062A\u0635\u0641\u062D";
@@ -6117,9 +6384,13 @@ ${txt}`;
           }
         } catch (e) {
         }
+        const [cachedChats, cachedMsgs] = await Promise.all([
+          idbCount("chats").catch(() => 0),
+          idbCount("messages").catch(() => 0)
+        ]);
         const el = $("#storage-info");
-        if (el) el.innerHTML = `${esc(est)}<br>\u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643: ${chats.length}<br>
-        \u063A\u064A\u0631 \u0645\u0642\u0631\u0648\u0621\u0629: ${chats.reduce((a, c) => a + c.unread, 0)}`;
+        if (el) el.innerHTML = `${esc(est)}<br>\u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643: ${chats.length} \xB7 \u063A\u064A\u0631 \u0645\u0642\u0631\u0648\u0621\u0629: ${chats.reduce((a, c) => a + c.unread, 0)}<br>
+        \u0646\u0633\u062E\u0629 \u0627\u0644\u062C\u0647\u0627\u0632: ${cachedChats ? "\u0642\u0627\u0626\u0645\u0629 \u0645\u062D\u0627\u062F\u062B\u0627\u062A \u0645\u062D\u0641\u0648\u0638\u0629" : "\u0644\u0627 \u0642\u0627\u0626\u0645\u0629 \u0628\u0639\u062F"} \xB7 ${cachedMsgs} \u0645\u062D\u0627\u062F\u062B\u0629 \u0628\u0631\u0633\u0627\u0626\u0644\u0647\u0627 \u0645\u062D\u0641\u0648\u0638\u0629 \u0644\u0644\u0642\u0631\u0627\u0621\u0629 \u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644`;
       })();
       return;
     }
@@ -6132,21 +6403,34 @@ ${txt}`;
       <div style="padding:16px;line-height:1.9">
       <p style="color:var(--muted)">\u0627\u0644\u0646\u0633\u062E\u0629 \u062A\u0634\u0645\u0644 \u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643 \u0648\u0631\u0633\u0627\u0626\u0644\u0643 (\u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0641\u0643\u0648\u0643 \u0639\u0644\u0649 \u0647\u0630\u0627
       \u0627\u0644\u062C\u0647\u0627\u0632) \u0648\u0625\u0639\u062F\u0627\u062F\u0627\u062A\u0643 \u0648\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u062A\u0634\u0641\u064A\u0631 \u0627\u0644\u0637\u0631\u0641\u064A \u0627\u0644\u062E\u0627\u0635 \u2014 \u0643\u0644\u0647\u0627 \u062F\u0627\u062E\u0644 \u0645\u0644\u0641 \u0648\u0627\u062D\u062F \u0645\u0634\u0641\u0651\u0631
-      \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u062A\u062E\u062A\u0627\u0631\u0647\u0627 (PBKDF2 + AES-256-GCM). \u0628\u0644\u0627 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0627 \u064A\u064F\u0641\u062A\u062D \u0627\u0644\u0645\u0644\u0641\u060C
-      \u0648\u0644\u0627 \u0646\u0633\u062A\u0637\u064A\u0639 \u0627\u0633\u062A\u0639\u0627\u062F\u062A\u0647\u0627 \u0644\u0643. \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u062A\u0628\u0642\u0649 \u0631\u0648\u0627\u0628\u0637 \u0644\u0627 \u0645\u0644\u0641\u0627\u062A \u062F\u0627\u062E\u0644 \u0627\u0644\u0646\u0633\u062E\u0629.</p>
+      \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u062A\u062E\u062A\u0627\u0631\u0647\u0627 \u0623\u0646\u062A \u0639\u0644\u0649 \u062C\u0647\u0627\u0632\u0643 \u0642\u0628\u0644 \u0623\u064A \u0631\u0641\u0639. \u0627\u0644\u062E\u0627\u062F\u0645 \u0644\u0627 \u064A\u0631\u0649 \u0625\u0644\u0627 \u0627\u0644\u0645\u0644\u0641
+      \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u060C \u0648\u0644\u0627 \u0646\u0635 \u0635\u0631\u064A\u062D \u0623\u0628\u062F\u0627\u064B. \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u062A\u0628\u0642\u0649 \u0631\u0648\u0627\u0628\u0637 \u0644\u0627 \u0645\u0644\u0641\u0627\u062A \u062F\u0627\u062E\u0644 \u0627\u0644\u0646\u0633\u062E\u0629.</p>
+      <p class="warn">\u26A0\uFE0F \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u0647\u064A \u0645\u0641\u062A\u0627\u062D\u0647\u0627 \u0627\u0644\u0648\u062D\u064A\u062F. \u0625\u0646 \u0646\u0633\u064A\u062A\u0647\u0627 \u0641\u0644\u0646 \u062A\u064F\u0641\u062A\u062D
+      \u0627\u0644\u0646\u0633\u062E\u0629 \u0623\u0628\u062F\u0627\u064B \u2014 \u0644\u0627 \u0646\u0633\u062A\u0637\u064A\u0639 \u0627\u0633\u062A\u0639\u0627\u062F\u062A\u0647\u0627 \u0644\u0643 \u0648\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0628\u062F\u064A\u0644. \u0627\u0643\u062A\u0628\u0647\u0627 \u0648\u0627\u062D\u0641\u0638\u0647\u0627
+      \u0641\u064A \u0645\u0643\u0627\u0646 \u0622\u0645\u0646 \u062E\u0627\u0631\u062C \u0647\u0627\u062A\u0641\u0643.</p>
+      <div id="bk-account" style="color:var(--muted);margin-bottom:12px">\u062C\u0627\u0631\u064D \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u062D\u0633\u0627\u0628\u0643 \u0648\u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u2026</div>
       <label style="${lbl}">\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 (\u0668 \u0623\u062D\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644)
-        <input type="password" id="bk-pass" dir="ltr" autocomplete="new-password" style="${inp}"></label>
+        <input type="password" id="bk-pass" dir="ltr" autocomplete="new-password" style="${inp}">
+        <small id="bk-strength" style="color:var(--muted)">\u0627\u062E\u062A\u0631 \u0643\u0644\u0645\u0629 \u0637\u0648\u064A\u0644\u0629 \u0644\u0627 \u062A\u0633\u062A\u062E\u062F\u0645\u0647\u0627 \u0641\u064A \u0645\u0643\u0627\u0646 \u0622\u062E\u0631</small></label>
       <label style="${lbl}">\u062A\u0623\u0643\u064A\u062F \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631
         <input type="password" id="bk-pass2" dir="ltr" autocomplete="new-password" style="${inp}"></label>
       <button class="btn primary" id="bk-export" style="width:100%;margin-bottom:10px">\u2B07\uFE0F \u062A\u0635\u062F\u064A\u0631 \u0645\u0644\u0641 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629</button>
       <button class="btn" id="bk-share" style="width:100%;margin-bottom:18px">\u{1F4E4} \u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0644\u0641 \u0627\u0644\u0646\u0633\u062E\u0629</button>
       <button class="set-row" id="bk-cloud-toggle" style="padding-inline:0">
         <span class="ic">\u2601\uFE0F</span><span class="row-main"><b>\u0646\u0633\u062E\u0629 \u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0634\u0641\u0651\u0631\u0629</b>
-        <small>${cloudAt ? "\u0622\u062E\u0631 \u0631\u0641\u0639: " + esc(fmtDay(cloudAt)) : "\u062A\u064F\u0631\u0641\u0639 \u0645\u0634\u0641\u0651\u0631\u0629 \u0625\u0644\u0649 \u0645\u0633\u0627\u062D\u062A\u0643 \u0627\u0644\u062E\u0627\u0635\u0629 \u0641\u0642\u0637"}</small></span>
+        <small id="bk-cloud-meta">${cloudAt ? "\u0622\u062E\u0631 \u0646\u0633\u062E\u0629: " + esc(fmtDay(cloudAt)) : "\u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u062D\u0633\u0627\u0628\u0643 \u0648\u0628\u0631\u064A\u062F\u0643 \u2014 \u062A\u064F\u0631\u0641\u0639 \u0645\u0634\u0641\u0651\u0631\u0629 \u0625\u0644\u0649 \u0645\u0633\u0627\u062D\u062A\u0643 \u0627\u0644\u062E\u0627\u0635\u0629 \u0641\u0642\u0637"}</small></span>
         ${switchHtml(cloudOn)}</button>
-      <p style="color:var(--muted)">\u0639\u0646\u062F \u0627\u0644\u062A\u0641\u0639\u064A\u0644 \u062A\u064F\u0631\u0641\u0639 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0622\u0646\u060C \u062B\u0645 \u0645\u0639 \u0643\u0644 \u062A\u0635\u062F\u064A\u0631 \u062C\u062F\u064A\u062F.
-      \u0644\u0627 \u0631\u0641\u0639 \u062A\u0644\u0642\u0627\u0626\u064A \u0641\u064A \u0627\u0644\u062E\u0644\u0641\u064A\u0629 \u0644\u0623\u0646 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0627 \u062A\u064F\u062D\u0641\u0638 \u0623\u0628\u062F\u0627\u064B \u2014 \u0627\u0644\u0631\u0641\u0639 \u064A\u062D\u062A\u0627\u062C \u0625\u062F\u062E\u0627\u0644\u0647\u0627.
-      \u0627\u0644\u062E\u0627\u062F\u0645 \u064A\u0631\u0649 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0634\u0641\u0651\u0631 \u0641\u0642\u0637\u060C \u0648\u0644\u0627 \u064A\u0642\u0631\u0623\u0647 \u0625\u0644\u0627 \u062D\u0633\u0627\u0628\u0643.</p>
+      <div class="set-row" style="padding-inline:0"><span class="ic">\u23F0</span>
+        <span class="row-main"><b>\u0646\u0633\u062E \u062A\u0644\u0642\u0627\u0626\u064A \u062F\u0648\u0631\u064A</b>
+        <small>\u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0625\u0646 \u062D\u0627\u0646 \u0627\u0644\u0648\u0642\u062A. \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0628\u0645\u0641\u062A\u0627\u062D \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 \u0641\u0642\u0637 \u0648\u0644\u0627 \u062A\u063A\u0627\u062F\u0631\u0647</small></span>
+        <select id="bk-auto" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px">
+          <option value="off">\u0625\u064A\u0642\u0627\u0641</option>
+          <option value="daily">\u064A\u0648\u0645\u064A\u0627\u064B</option>
+          <option value="weekly">\u0623\u0633\u0628\u0648\u0639\u064A\u0627\u064B</option>
+        </select></div>
+      <p style="color:var(--muted)">\u0639\u0644\u0649 \u0647\u0627\u062A\u0641 \u062C\u062F\u064A\u062F: \u0633\u062C\u0651\u0644 \u062F\u062E\u0648\u0644\u0643 \u0628\u062D\u0633\u0627\u0628\u0643\u060C \u062B\u0645 \u0623\u0643\u0651\u062F \u0643\u0648\u062F\u0627\u064B \u064A\u0635\u0644
+      \u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u060C \u062B\u0645 \u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u2014 \u0641\u062A\u0639\u0648\u062F \u0631\u0633\u0627\u0626\u0644\u0643 \u0648\u0645\u0641\u062A\u0627\u062D\u0643 \u0648\u0625\u0639\u062F\u0627\u062F\u0627\u062A\u0643.</p>
+      <div id="bk-restore-code"></div>
       <button class="btn" id="bk-cloud-restore" style="width:100%;margin-bottom:18px">\u2601\uFE0F \u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0645\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u0629</button>
       <hr style="border-color:var(--border);margin:20px 0">
       <h3 style="margin:0 0 8px">\u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0645\u0646 \u0645\u0644\u0641</h3>
@@ -6161,6 +6445,47 @@ ${txt}`;
       <div id="bk-archive" style="margin-top:18px"></div>
       </div>`;
       bindBack();
+      $("#bk-pass").addEventListener("input", (e) => {
+        const el = $("#bk-strength");
+        if (!e.target.value) {
+          el.textContent = "\u0627\u062E\u062A\u0631 \u0643\u0644\u0645\u0629 \u0637\u0648\u064A\u0644\u0629 \u0644\u0627 \u062A\u0633\u062A\u062E\u062F\u0645\u0647\u0627 \u0641\u064A \u0645\u0643\u0627\u0646 \u0622\u062E\u0631";
+          return;
+        }
+        const [label, hint] = backupStrength(e.target.value);
+        el.textContent = "\u0642\u0648\u0629 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631: " + label + " \u2014 " + hint;
+      });
+      let linkedEmail = null;
+      (async () => {
+        const state = await syncAccountEmail();
+        linkedEmail = (state == null ? void 0 : state.linked) || null;
+        const el = $("#bk-account");
+        if (el) el.innerHTML = linkedEmail ? `\u062D\u0633\u0627\u0628\u0643 <b dir="ltr">@${esc(me.username)}</b> \u0645\u0631\u062A\u0628\u0637 \u0628\u0628\u0631\u064A\u062F\u0643 <b dir="ltr">${esc(linkedEmail)}</b> \u2705 \u2014 \u0646\u0633\u062E\u062A\u0643 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0631\u0628\u0648\u0637\u0629 \u0628\u0647\u0645\u0627 \u0645\u0639\u0627\u064B.` : `\u26A0\uFE0F \u0628\u0631\u064A\u062F\u0643 \u063A\u064A\u0631 \u0645\u0631\u062A\u0628\u0637 \u0628\u0639\u062F. \u0627\u0631\u0628\u0637\u0647 \u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u2190 \u0627\u0644\u062D\u0633\u0627\u0628 \u0623\u0648\u0644\u0627\u064B: \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629
+           \u0645\u0631\u0628\u0648\u0637\u0629 \u0628\u062D\u0633\u0627\u0628\u0643 \u0648\u0628\u0631\u064A\u062F\u0643\u060C \u0648\u0643\u0648\u062F \u062A\u0623\u0643\u064A\u062F \u0627\u0644\u0628\u0631\u064A\u062F \u062C\u0632\u0621 \u0645\u0646 \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0639\u0644\u0649 \u0647\u0627\u062A\u0641 \u062C\u062F\u064A\u062F.`;
+        const meta = await cloudBackupMeta();
+        const metaEl = $("#bk-cloud-meta");
+        if (metaEl && meta) metaEl.textContent = `\u0622\u062E\u0631 \u0646\u0633\u062E\u0629 \u0633\u062D\u0627\u0628\u064A\u0629: ${fmtDay(meta.at)}${meta.size ? " \xB7 \u062D\u062C\u0645\u0647\u0627 " + fmtSize(meta.size) : ""} \xB7 \u0645\u0634\u0641\u0651\u0631\u0629`;
+        else if (metaEl && cloudOn) metaEl.textContent = "\u0645\u0641\u0639\u0651\u0644\u0629 \u2014 \u0644\u0627 \u0646\u0633\u062E\u0629 \u0645\u0631\u0641\u0648\u0639\u0629 \u0628\u0639\u062F";
+      })();
+      const autoSel = $("#bk-auto");
+      autoSel.value = localStorage.getItem("hadrah-cloud-auto") || "off";
+      autoSel.onchange = async () => {
+        const mode = autoSel.value;
+        if (mode !== "off") {
+          if (localStorage.getItem("hadrah-cloud-backup") !== "1")
+            return toast("\u0641\u0639\u0651\u0644 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0623\u0648\u0644\u0627\u064B \u062B\u0645 \u0627\u062E\u062A\u0631 \u0627\u0644\u062F\u0648\u0631\u064A\u0629"), autoSel.value = "off";
+          const p = readPass();
+          if (!p) {
+            autoSel.value = "off";
+            return;
+          }
+          await storeBackupPassword(p);
+          toast("\u0633\u064A\u064F\u0646\u0633\u062E \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B " + (mode === "daily" ? "\u064A\u0648\u0645\u064A\u0627\u064B" : "\u0623\u0633\u0628\u0648\u0639\u064A\u0627\u064B") + " \u0639\u0646\u062F \u0641\u062A\u062D \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u23F0");
+        } else {
+          await forgetBackupPassword();
+          toast("\u0623\u064F\u0648\u0642\u0641 \u0627\u0644\u0646\u0633\u062E \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A \u0648\u0645\u064F\u0633\u062D\u062A \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0646 \u0627\u0644\u062C\u0647\u0627\u0632");
+        }
+        localStorage.setItem("hadrah-cloud-auto", mode);
+      };
       const readPass = () => {
         const p = $("#bk-pass").value;
         if (p.length < 8) {
@@ -6185,19 +6510,21 @@ ${txt}`;
         try {
           const made = await makeFile();
           if (!made) return;
-          const blob = new Blob(
-            [JSON.stringify(made.fileObj)],
-            { type: "application/json" }
-          );
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = fileName();
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
+          const text = JSON.stringify(made.fileObj);
+          if (window.HadrahMedia && window.HadrahMedia.saveTextToFolder) {
+            window.HadrahMedia.saveTextToFolder(text, fileName(), "Backups");
+          } else {
+            const blob = new Blob([text], { type: "application/json" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = fileName();
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
+          }
           if (localStorage.getItem("hadrah-cloud-backup") === "1") {
             await uploadCloudBackup(made.fileObj);
             toast("\u0635\u064F\u062F\u0651\u0631\u062A \u0627\u0644\u0646\u0633\u062E\u0629 \u0648\u0631\u064F\u0641\u0639\u062A \u0646\u0633\u062E\u062A\u0647\u0627 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629 \u2601\uFE0F");
-          } else toast(`\u0635\u064F\u062F\u0651\u0631\u062A \u0627\u0644\u0646\u0633\u062E\u0629 (${made.data.message_count} \u0631\u0633\u0627\u0644\u0629) \u2014 \u0627\u062D\u0641\u0638\u0647\u0627 \u0648\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631\u0647\u0627 \u0628\u0623\u0645\u0627\u0646`);
+          } else toast(`\u0635\u064F\u062F\u0651\u0631\u062A \u0627\u0644\u0646\u0633\u062E\u0629 (${made.data.message_count} \u0631\u0633\u0627\u0644\u0629) \u0625\u0644\u0649 \u0645\u062C\u0644\u062F Backups \u2014 \u0627\u062D\u0641\u0638 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631\u0647\u0627 \u0628\u0623\u0645\u0627\u0646`);
         } catch (e) {
           toast("\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u0635\u062F\u064A\u0631: " + friendlyErr(e));
         }
@@ -6223,14 +6550,19 @@ ${txt}`;
         const on = localStorage.getItem("hadrah-cloud-backup") === "1";
         if (on) {
           localStorage.setItem("hadrah-cloud-backup", "0");
+          localStorage.setItem("hadrah-cloud-auto", "off");
+          await forgetBackupPassword();
           toast("\u0623\u064F\u0648\u0642\u0641\u062A \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u2014 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0633\u0627\u0628\u0642\u0627\u064B \u064A\u0628\u0642\u0649 \u0645\u0634\u0641\u0651\u0631\u0627\u064B \u0641\u064A \u0645\u0633\u0627\u062D\u062A\u0643 \u0627\u0644\u062E\u0627\u0635\u0629");
           renderSettings();
           return;
         }
+        if (!linkedEmail)
+          return toast("\u0627\u0631\u0628\u0637 \u0628\u0631\u064A\u062F\u0643 \u0623\u0648\u0644\u0627\u064B \u0645\u0646 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u2190 \u0627\u0644\u062D\u0633\u0627\u0628 \u2014 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0631\u0628\u0648\u0637\u0629 \u0628\u062D\u0633\u0627\u0628\u0643 \u0648\u0628\u0631\u064A\u062F\u0643");
         try {
           const made = await makeFile();
           if (!made) return;
           await uploadCloudBackup(made.fileObj);
+          await storeBackupPassword($("#bk-pass").value);
           localStorage.setItem("hadrah-cloud-backup", "1");
           toast("\u0631\u064F\u0641\u0639\u062A \u0646\u0633\u062E\u062A\u0643 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629 \u2601\uFE0F");
           renderSettings();
@@ -6256,9 +6588,44 @@ ${txt}`;
           toast("\u062A\u0639\u0630\u0631\u062A \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u2014 \u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u062E\u0627\u0637\u0626\u0629 \u0623\u0648 \u0627\u0644\u0645\u0644\u0641 \u0644\u064A\u0633 \u0646\u0633\u062E\u0629 \u0647\u062F\u0631\u0647");
         }
       };
+      let emailCodeVerified = false;
       $("#bk-cloud-restore").onclick = async () => {
+        var _a4, _b2;
         const p = $("#bk-restore-pass").value;
         if (!p) return toast("\u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u0641\u064A \u062D\u0642\u0644 \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0623\u0648\u0644\u0627\u064B");
+        if (linkedEmail && !emailCodeVerified) {
+          const box = $("#bk-restore-code");
+          box.innerHTML = `<p style="line-height:1.9">\u0644\u062D\u0645\u0627\u064A\u0629 \u0646\u0633\u062E\u062A\u0643: \u0623\u0631\u0633\u0644\u0646\u0627 \u0643\u0648\u062F \u062A\u0623\u0643\u064A\u062F \u0625\u0644\u0649
+          \u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637 <b dir="ltr">${esc(linkedEmail)}</b>. \u0623\u062F\u062E\u0644\u0647 \u062B\u0645 \u0627\u0636\u063A\u0637 \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0645\u062C\u062F\u062F\u0627\u064B.</p>
+          <label style="${lbl}">\u0643\u0648\u062F \u0627\u0644\u0628\u0631\u064A\u062F (\u0666 \u0623\u0631\u0642\u0627\u0645)
+            <input id="bk-email-code" dir="ltr" inputmode="numeric" autocomplete="one-time-code"
+              maxlength="8" placeholder="123456"
+              style="${inp};text-align:center;font-size:1.3rem;letter-spacing:8px"></label>`;
+          const { error } = await sb.auth.signInWithOtp({
+            email: linkedEmail,
+            options: { shouldCreateUser: false }
+          });
+          if (error) toast("\u062A\u0639\u0630\u0631 \u0625\u0631\u0633\u0627\u0644 \u0643\u0648\u062F \u0627\u0644\u0628\u0631\u064A\u062F: " + friendlyErr(error));
+          else {
+            emailCodeVerified = "pending";
+            toast("\u0623\u064F\u0631\u0633\u0644 \u0643\u0648\u062F \u0627\u0644\u062A\u0623\u0643\u064A\u062F \u0625\u0644\u0649 \u0628\u0631\u064A\u062F\u0643 \u0627\u0644\u0645\u0631\u062A\u0628\u0637");
+          }
+          $("#bk-email-code").focus();
+          return;
+        }
+        if (linkedEmail && emailCodeVerified === "pending") {
+          const code = ((_a4 = $("#bk-email-code")) == null ? void 0 : _a4.value.trim()) || "";
+          if (!/^\d{6,8}$/.test(code)) return toast("\u0623\u062F\u062E\u0644 \u0643\u0648\u062F \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0645\u0643\u0648\u0651\u0646 \u0645\u0646 \u0666 \u0623\u0631\u0642\u0627\u0645");
+          const { data, error } = await sb.auth.verifyOtp({
+            email: linkedEmail,
+            token: code,
+            type: "email"
+          });
+          if (error || ((_b2 = data == null ? void 0 : data.user) == null ? void 0 : _b2.id) !== me.id)
+            return toast("\u0643\u0648\u062F \u0627\u0644\u0628\u0631\u064A\u062F \u063A\u064A\u0631 \u0635\u062D\u064A\u062D \u0623\u0648 \u0645\u0646\u062A\u0647\u064D \u2014 \u0627\u0637\u0644\u0628 \u0643\u0648\u062F\u0627\u064B \u062C\u062F\u064A\u062F\u0627\u064B \u0628\u0627\u0644\u0636\u063A\u0637 \u0645\u062C\u062F\u062F\u0627\u064B");
+          emailCodeVerified = true;
+          toast("\u062A\u0623\u0643\u062F \u0628\u0631\u064A\u062F\u0643 \u2705 \u2014 \u062C\u0627\u0631\u064D \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629");
+        }
         try {
           await doRestore(await downloadCloudBackup(), p);
         } catch (e) {
