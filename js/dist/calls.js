@@ -1028,6 +1028,13 @@
       const offer = await pc.createOffer();
       await pc.setLocalDescription({ type: offer.type, sdp: tuneOpusSdp(offer.sdp) });
       if (!isLive(c)) return;
+      try {
+        await sb().from("calls").update({
+          offer_sdp: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+        }).eq("id", c.callId);
+      } catch (e) {
+      }
+      if (!isLive(c)) return;
       c.state = "ringing-out";
       updateOverlay(c);
       startRing(false);
@@ -2486,7 +2493,44 @@
       }
     ).subscribe();
   }
+  async function recoverIncomingCall(callId) {
+    if (!sb() || !me() || cur && !cur.ended || typeof gcur !== "undefined" && gcur && !gcur.ended) return;
+    try {
+      let q = sb().from("calls").select("*").eq("callee_id", me().id).eq("state", "ringing").order("created_at", { ascending: false }).limit(1);
+      if (callId) q = sb().from("calls").select("*").eq("id", callId).limit(1);
+      const { data } = await q;
+      const row = data == null ? void 0 : data[0];
+      if (!row || row.callee_id !== me().id) return;
+      const age = Date.now() - new Date(row.created_at).getTime();
+      if (row.state !== "ringing" || age > INCOMING_TIMEOUT_MS || !row.offer_sdp) {
+        if (row.state === "ringing") {
+          try {
+            await sb().from("calls").update({
+              state: "missed",
+              ended_at: (/* @__PURE__ */ new Date()).toISOString()
+            }).eq("id", row.id);
+          } catch (e) {
+          }
+          if (callId) toast("\u0627\u0646\u062A\u0647\u062A \u0647\u0630\u0647 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u2014 \u0641\u0627\u0626\u062A\u0629");
+        }
+        return;
+      }
+      onOffer({
+        callId: row.id,
+        from: row.caller_id,
+        kind: row.kind,
+        sdp: row.offer_sdp,
+        chatId: row.chat_id
+      });
+    } catch (e) {
+      console.warn("[calls] recover failed", e);
+    }
+  }
+  window.__hadrahIncomingCall = (callId) => {
+    recoverIncomingCall(callId || null);
+  };
   function init() {
+    var _a2, _b;
     if (inited) return;
     if (!sb() || !me()) {
       setTimeout(init, 700);
@@ -2496,6 +2540,10 @@
     injectStyles();
     setupPersonalChannel();
     subscribeCallRows();
+    recoverIncomingCall(((_b = (_a2 = window.HadrahPush) == null ? void 0 : _a2.pendingCallId) == null ? void 0 : _b.call(_a2)) || null);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) recoverIncomingCall(null);
+    });
     if (!injectChatButtons()) {
       const obs = new MutationObserver(() => {
         if (injectChatButtons()) obs.disconnect();
