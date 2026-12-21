@@ -150,6 +150,47 @@
     const name = (p == null ? void 0 : p.display_name) || (p == null ? void 0 : p.name) || "\u0647\u062F\u0631\u0647";
     return `<span class="avatar ${cls}" style="background:${avColor((p == null ? void 0 : p.id) || name)}">${esc(initials(name))}</span>`;
   }
+  var APP_VERSION = "1.2.36";
+  var APP_VERSION_CODE = 42;
+  var updateForce = false;
+  async function checkForUpdate() {
+    try {
+      const url = SUPABASE_URL + "/storage/v1/object/public/app/version.json?t=" + Date.now();
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) return;
+      const v = await r.json();
+      const latest = Number(v.latest_version_code || 0);
+      if (!latest || latest <= APP_VERSION_CODE) return;
+      const force = v.force_update === true || APP_VERSION_CODE < Number(v.min_supported_version_code || 0);
+      if (!force) {
+        const snooze = Number(localStorage.getItem("hadrah-update-snooze") || 0);
+        if (Date.now() < snooze) return;
+      }
+      updateForce = force;
+      const dl = v.download_url || SUPABASE_URL + "/storage/v1/object/public/app/hadrah.apk";
+      const msg = v.message_ar || "\u064A\u062A\u0648\u0641\u0631 \u062A\u062D\u062F\u064A\u062B \u062C\u062F\u064A\u062F \u0644\u0647\u062F\u0631\u0647 \u2014 \u0636\u0631\u0648\u0631\u064A \u0627\u0644\u062A\u062D\u062F\u064A\u062B \u0644\u0644\u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0628\u0623\u0641\u0636\u0644 \u062A\u062C\u0631\u0628\u0629.";
+      openModal(`
+      <h3 style="margin:0 0 8px">\u{1F4F2} \u062A\u062D\u062F\u064A\u062B \u062C\u062F\u064A\u062F ${esc(v.latest_version || "")}</h3>
+      <p style="color:var(--muted);line-height:1.9">${esc(msg)}</p>
+      <p style="color:var(--muted);font-size:.85em">\u0646\u0633\u062E\u062A\u0643 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 ${APP_VERSION} \u2014 \u0627\u0644\u062A\u062D\u062F\u064A\u062B \u064A\u062B\u0628\u0651\u062A \u0641\u0648\u0642\u0647\u0627 \u0648\u0644\u0627 \u064A\u0645\u0633\u062D \u062D\u0633\u0627\u0628\u0643 \u0648\u0644\u0627 \u0645\u062D\u0627\u062F\u062B\u0627\u062A\u0643.</p>
+      <div class="modal-actions">
+        ${force ? "" : '<button class="btn" id="upd-later">\u0644\u0627\u062D\u0642\u0627\u064B</button>'}
+        <button class="btn primary" id="upd-now">\u062D\u0645\u0651\u0644 \u0627\u0644\u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0622\u0646</button>
+      </div>`);
+      $("#upd-now").onclick = () => {
+        location.href = dl;
+      };
+      const later = $("#upd-later");
+      if (later) later.onclick = () => {
+        try {
+          localStorage.setItem("hadrah-update-snooze", String(Date.now() + 24 * 3600 * 1e3));
+        } catch (e) {
+        }
+        closeModal();
+      };
+    } catch (e) {
+    }
+  }
   function openModal(html) {
     $("#modal-card").innerHTML = html;
     $("#modal").classList.remove("hidden");
@@ -160,7 +201,7 @@
     $("#modal-card").innerHTML = "";
   }
   $("#modal").addEventListener("click", (e) => {
-    if (e.target.id === "modal") closeModal();
+    if (e.target.id === "modal" && !updateForce) closeModal();
   });
   function closeChatView() {
     var _a3;
@@ -204,6 +245,7 @@
       return true;
     }
     if (!$("#modal").classList.contains("hidden")) {
+      if (updateForce) return true;
       clearTimeout(statusTimer);
       closeModal();
       return true;
@@ -9400,5 +9442,6 @@ ${txt}`;
       $("#view-main").classList.add("hidden");
       $("#view-auth").classList.remove("hidden");
     }
+    checkForUpdate();
   })();
 })();
