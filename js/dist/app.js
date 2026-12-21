@@ -583,11 +583,43 @@
       }
     }
     me = data;
-    if (me) profilesCache.set(me.id, me);
+    if (me) {
+      profilesCache.set(me.id, me);
+      try {
+        localStorage.setItem("hadrah-me-cache", JSON.stringify(me));
+      } catch (e) {
+      }
+    }
     return me;
   }
   async function enterApp() {
-    if (!await loadMyProfile()) return;
+    let optimistic = false;
+    try {
+      const cached = JSON.parse(localStorage.getItem("hadrah-me-cache") || "null");
+      if ((cached == null ? void 0 : cached.id) && document.documentElement.classList.contains("has-session")) {
+        me = cached;
+        profilesCache.set(me.id, me);
+        optimistic = true;
+        $("#view-auth").classList.add("hidden");
+        $("#view-main").classList.remove("hidden");
+        applyUserSettings();
+        restoreCachedChats();
+      }
+    } catch (e) {
+    }
+    if (!await loadMyProfile()) {
+      const { data: { session } } = await sb.auth.getSession().catch(() => ({ data: {} }));
+      if (!session) {
+        document.documentElement.classList.remove("has-session");
+        try {
+          localStorage.removeItem("hadrah-me-cache");
+        } catch (e) {
+        }
+        $("#view-main").classList.add("hidden");
+        $("#view-auth").classList.remove("hidden");
+      }
+      return;
+    }
     syncAccountEmail();
     $("#view-auth").classList.add("hidden");
     $("#view-main").classList.remove("hidden");
@@ -6224,6 +6256,10 @@ ${txt}`;
         await sb.from("device_tokens").delete().eq("user_id", me.id);
       } catch (e) {
       }
+      try {
+        localStorage.removeItem("hadrah-me-cache");
+      } catch (e) {
+      }
       await sb.auth.signOut();
       location.reload();
     };
@@ -6400,6 +6436,10 @@ ${txt}`;
         if (!confirm("\u0645\u062A\u0623\u0643\u062F \u062A\u0645\u0627\u0645\u0627\u064B\u061F \u0633\u064A\u064F\u062D\u0630\u0641 \u0645\u0644\u0641\u0643 \u0627\u0644\u0634\u062E\u0635\u064A.")) return;
         const { error } = await sb.from("profiles").delete().eq("id", me.id);
         if (error) return toast("\u062A\u0639\u0630\u0631 \u0627\u0644\u062D\u0630\u0641: " + error.message);
+        try {
+          localStorage.removeItem("hadrah-me-cache");
+        } catch (e) {
+        }
         await sb.auth.signOut();
         location.reload();
       };
@@ -7065,15 +7105,17 @@ ${txt}`;
           if (!window.__nearProg || ev.done < window.__nearProg.done)
             window.__nearProg = { t: now, done: ev.done };
           const dt = (now - window.__nearProg.t) / 1e3;
-          const speed = dt > 0.5 ? (ev.done - window.__nearProg.done) / dt : 0;
+          const rawSpeed = dt > 0.5 ? (ev.done - window.__nearProg.done) / dt : 0;
+          window.__nearProg.speed = rawSpeed > 0 ? window.__nearProg.speed ? window.__nearProg.speed * 0.6 + rawSpeed * 0.4 : rawSpeed : 0;
+          const speed = window.__nearProg.speed || 0;
           const eta = speed > 0 && ev.total > ev.done ? Math.ceil((ev.total - ev.done) / speed) : 0;
           if (pct) pct.textContent = `${ev.percent >= 0 ? ev.percent + "\u066A" : ""} \u2014 ${fmtSize(ev.done)} \u0645\u0646 ${fmtSize(ev.total)}` + (speed > 0 ? ` \xB7 ${fmtSize(speed)}/\u062B` : "") + (eta > 0 ? ` \xB7 \u0628\u0627\u0642\u064D \u0646\u062D\u0648 ${eta >= 60 ? Math.ceil(eta / 60) + " \u062F\u0642\u064A\u0642\u0629" : eta + " \u062B\u0627\u0646\u064A\u0629"}` : "");
         } else if (ev.type === "sendDone") {
           status("\u2705 \u0627\u0643\u062A\u0645\u0644 \u0627\u0644\u0625\u0631\u0633\u0627\u0644 \u0628\u0644\u0627 \u0625\u0646\u062A\u0631\u0646\u062A");
           toast("\u0627\u0643\u062A\u0645\u0644 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0645\u0644\u0641");
         } else if (ev.type === "saved") {
-          status(`\u2705 \u0648\u0635\u0644 \u0627\u0644\u0645\u0644\u0641 \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u062D\u064F\u0641\u0638 \u0641\u064A ${ev.path}: ${ev.name} (${fmtSize(ev.size)})`);
-          toast("\u0648\u0635\u0644 \u0627\u0644\u0645\u0644\u0641 \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u062D\u064F\u0641\u0638");
+          status(`\u2705 \u0648\u0635\u0644 \u0627\u0644\u0645\u0644\u0641 \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u062D\u064F\u0641\u0638 \u0641\u064A ${ev.path}: ${ev.name} (${fmtSize(ev.size)})` + (ev.warning ? ` \u2014 \u26A0\uFE0F ${ev.warning}` : ""));
+          toast(ev.warning || "\u0648\u0635\u0644 \u0627\u0644\u0645\u0644\u0641 \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u062D\u064F\u0641\u0638");
           const box = $("#near-devices");
           if (box && ev.uri) {
             box.innerHTML = `<button class="btn primary" id="near-open" style="width:100%">\u25B6 \u0641\u062A\u062D \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0633\u062A\u0644\u0645</button>`;
@@ -9156,10 +9198,8 @@ ${txt}`;
   };
   (async function init() {
     if ("serviceWorker" in navigator) {
-      try {
-        await navigator.serviceWorker.register("sw.js");
-      } catch (e) {
-      }
+      navigator.serviceWorker.register("sw.js").catch(() => {
+      });
     }
     if (!isConfigured()) {
       $("#setup-warning").classList.remove("hidden");
@@ -9171,5 +9211,10 @@ ${txt}`;
     watchRecovery();
     const { data: { session } } = await sb.auth.getSession();
     if (session && !recovering) await enterApp();
+    else if (!recovering) {
+      document.documentElement.classList.remove("has-session");
+      $("#view-main").classList.add("hidden");
+      $("#view-auth").classList.remove("hidden");
+    }
   })();
 })();
