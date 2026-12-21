@@ -16,6 +16,7 @@
    التحقق الفعلي يجري في الخلفية، وإن ثبت تسجيل الخروج تظهر شاشة الدخول. */
 (function(){try{
   if(location.hash.indexOf("type=recovery")>=0) return;
+  try{ if(window.HadrahSession&&window.HadrahSession.load()){document.documentElement.classList.add("has-session");return;} }catch(e){}
   for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);
     if(k&&/^sb-.*-auth-token$/.test(k)){var v=JSON.parse(localStorage.getItem(k)||"null");
       var s=v&&(v.access_token?v:v.currentSession);
@@ -110,7 +111,7 @@
       </div>
       <button id="auth-forgot" class="link-btn">نسيت كلمة السر؟</button>
       <button id="auth-toggle" class="link-btn">ليس عندك حساب؟ أنشئ حساباً</button>
-      <p class="app-version">الإصدار 1.2.33</p>
+      <p class="app-version">الإصدار 1.2.34</p>
 
       <!-- استعادة كلمة المرور بكود يصل إلى البريد المرتبط -->
       <div id="forgot-box" class="hidden">
@@ -232,7 +233,7 @@
       <div id="pane-settings" class="pane hidden">
         <header class="topbar"><div class="brand"><span>الإعدادات</span></div></header>
         <div id="settings-body"></div>
-        <p class="app-version">هدره — الإصدار 1.2.33</p>
+        <p class="app-version">هدره — الإصدار 1.2.34</p>
       </div>
     </main>
 
