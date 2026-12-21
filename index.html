@@ -12,6 +12,17 @@
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/app.css">
 <script>
+/* جلسة محفوظة؟ ادخل الرئيسية فوراً مثل واتساب — بلا وميض شاشة الدخول.
+   التحقق الفعلي يجري في الخلفية، وإن ثبت تسجيل الخروج تظهر شاشة الدخول. */
+(function(){try{
+  if(location.hash.indexOf("type=recovery")>=0) return;
+  for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);
+    if(k&&/^sb-.*-auth-token$/.test(k)){var v=JSON.parse(localStorage.getItem(k)||"null");
+      var s=v&&(v.access_token?v:v.currentSession);
+      if(s&&s.access_token){document.documentElement.classList.add("has-session");return;}}}
+}catch(e){}})();
+</script>
+<script>
 /* Boot guard (ES5): never leave a silent blank screen. If the app scripts
    fail to load/parse/run (old WebView, blocked CDN, stale cache), show an
    Arabic error screen with the error name, retry and clear-cache. */
@@ -99,7 +110,7 @@
       </div>
       <button id="auth-forgot" class="link-btn">نسيت كلمة السر؟</button>
       <button id="auth-toggle" class="link-btn">ليس عندك حساب؟ أنشئ حساباً</button>
-      <p class="app-version">الإصدار 1.2.30</p>
+      <p class="app-version">الإصدار 1.2.31</p>
 
       <!-- استعادة كلمة المرور بكود يصل إلى البريد المرتبط -->
       <div id="forgot-box" class="hidden">
@@ -221,7 +232,7 @@
       <div id="pane-settings" class="pane hidden">
         <header class="topbar"><div class="brand"><span>الإعدادات</span></div></header>
         <div id="settings-body"></div>
-        <p class="app-version">هدره — الإصدار 1.2.30</p>
+        <p class="app-version">هدره — الإصدار 1.2.31</p>
       </div>
     </main>
 
