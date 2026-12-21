@@ -537,9 +537,38 @@
       $("#forgot-verify").disabled = false;
     }
   });
+  function persistNativeSession(session) {
+    var _a3;
+    try {
+      if (session == null ? void 0 : session.refresh_token) (_a3 = window.HadrahSession) == null ? void 0 : _a3.save(session.refresh_token);
+    } catch (e) {
+    }
+  }
+  function clearNativeSession() {
+    var _a3;
+    try {
+      (_a3 = window.HadrahSession) == null ? void 0 : _a3.clear();
+    } catch (e) {
+    }
+  }
+  async function restoreNativeSession() {
+    var _a3;
+    try {
+      const rt = (_a3 = window.HadrahSession) == null ? void 0 : _a3.load();
+      if (!rt) return null;
+      const { data, error } = await sb.auth.refreshSession({ refresh_token: rt });
+      if (error || !(data == null ? void 0 : data.session)) return null;
+      persistNativeSession(data.session);
+      return data.session;
+    } catch (e) {
+      return null;
+    }
+  }
   var recovering = false;
   function watchRecovery() {
-    sb.auth.onAuthStateChange((event) => {
+    sb.auth.onAuthStateChange((event, session) => {
+      if (session) persistNativeSession(session);
+      if (event === "SIGNED_OUT") clearNativeSession();
       if (event === "PASSWORD_RECOVERY") {
         recovering = true;
         $("#view-main").classList.add("hidden");
@@ -609,17 +638,20 @@
     } catch (e) {
     }
     if (!await loadMyProfile()) {
-      const { data: { session } } = await sb.auth.getSession().catch(() => ({ data: {} }));
-      if (!session) {
-        document.documentElement.classList.remove("has-session");
-        try {
-          localStorage.removeItem("hadrah-me-cache");
-        } catch (e) {
+      let { data: { session } } = await sb.auth.getSession().catch(() => ({ data: {} }));
+      if (!session) session = await restoreNativeSession();
+      if (!(session && await loadMyProfile())) {
+        if (!session) {
+          document.documentElement.classList.remove("has-session");
+          try {
+            localStorage.removeItem("hadrah-me-cache");
+          } catch (e) {
+          }
+          $("#view-main").classList.add("hidden");
+          $("#view-auth").classList.remove("hidden");
         }
-        $("#view-main").classList.add("hidden");
-        $("#view-auth").classList.remove("hidden");
+        return;
       }
-      return;
     }
     syncAccountEmail();
     $("#view-auth").classList.add("hidden");
@@ -6386,6 +6418,7 @@ ${txt}`;
         localStorage.removeItem("hadrah-me-cache");
       } catch (e) {
       }
+      clearNativeSession();
       await sb.auth.signOut();
       location.reload();
     };
@@ -6566,6 +6599,7 @@ ${txt}`;
           localStorage.removeItem("hadrah-me-cache");
         } catch (e) {
         }
+        clearNativeSession();
         await sb.auth.signOut();
         location.reload();
       };
@@ -9335,7 +9369,9 @@ ${txt}`;
     initAppLock();
     sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     watchRecovery();
-    const { data: { session } } = await sb.auth.getSession();
+    let { data: { session } } = await sb.auth.getSession();
+    if (!session && !recovering) session = await restoreNativeSession();
+    if (session) persistNativeSession(session);
     if (session && !recovering) await enterApp();
     else if (!recovering) {
       document.documentElement.classList.remove("has-session");
