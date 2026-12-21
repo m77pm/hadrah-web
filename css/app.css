@@ -780,3 +780,13 @@ html[dir="ltr"] #view-assistant{transform:translateX(105%)}
 .ig-tabs{display:flex;justify-content:center;border-top:1px solid var(--border);
   margin-top:8px}
 .ig-tabs span{padding:10px 22px;font-size:1.15rem;border-top:2px solid var(--emerald)}
+
+/* offline viewing (1.2.37): honest banner + visible nearby-room entry */
+#offline-banner{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:50%;
+  transform:translateX(-50%);z-index:80;max-width:calc(100vw - 24px);
+  background:#3a2f14;color:var(--gold);border:1px solid var(--gold);
+  border-radius:999px;padding:8px 16px;font-weight:800;font-size:.86rem;
+  box-shadow:0 10px 28px rgba(0,0,0,.38);text-align:center;pointer-events:none}
+html[data-theme="light"] #offline-banner{background:#fdf3d7}
+.nearby-room-row{background:linear-gradient(90deg,rgba(18,196,139,.12),transparent)}
+.nearby-room-avatar{background:var(--emerald-deep);font-size:1.35rem}
