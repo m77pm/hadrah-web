@@ -68,6 +68,19 @@
   @keyframes cl-pulse{0%{box-shadow:0 0 0 0 rgba(18,196,139,.55)}
     70%{box-shadow:0 0 0 18px rgba(18,196,139,0)}100%{box-shadow:0 0 0 0 rgba(18,196,139,0)}}
   .cl-hidden{display:none!important}
+  .cl-chat-btn{position:absolute;bottom:126px;inset-inline:0;margin:auto;width:max-content;z-index:4;
+    background:#262a31;color:#F5EFE3;border:1px solid #3a4048;border-radius:999px;
+    padding:10px 20px;font-weight:800;font-family:inherit;cursor:pointer}
+  .cl-mini{position:fixed;top:10px;inset-inline:10px;z-index:56;background:#1c1f24;color:#F5EFE3;
+    border:1px solid var(--accent);border-radius:16px;padding:10px 12px;display:flex;
+    align-items:center;gap:10px;font-family:"Cairo",system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45)}
+  .cl-mini b{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cl-mini button{border:none;border-radius:999px;padding:9px 14px;font-weight:800;cursor:pointer;font-family:inherit}
+  .cl-mini .cl-mini-accept{background:var(--accent);color:var(--on-accent)}
+  .cl-mini .cl-mini-decline{background:#e5534b;color:#fff}
+  .cl-nav-badge{position:absolute;top:2px;inset-inline-end:calc(50% - 24px);min-width:18px;height:18px;
+    padding:0 5px;border-radius:999px;background:#e5534b;color:#fff;font-size:.68rem;
+    font-style:normal;font-weight:800;display:flex;align-items:center;justify-content:center}
   .cl-diag{color:#9aa3ad;font-size:.68rem;opacity:.85;max-width:92vw;word-break:break-all}
   .cl-play-audio{background:#E3B341;color:#121417;border:none;border-radius:14px;
     padding:12px 20px;font-weight:800;font-family:inherit;cursor:pointer;font-size:1rem}
@@ -564,6 +577,7 @@
     }
   }
   function showOverlay(c) {
+    var _a2;
     removeOverlay(c);
     const root = document.createElement("div");
     root.className = "cl-overlay";
@@ -581,9 +595,16 @@
       <button class="cl-play-audio cl-hidden" data-act="playaudio" type="button">\u{1F50A} \u0627\u0636\u063A\u0637 \u0644\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0635\u0648\u062A</button>
     </div>
     <video class="cl-local cl-hidden" autoplay playsinline muted></video>
+    <button class="cl-chat-btn cl-hidden" data-act="chat" type="button">\u{1F4AC} \u062F\u062E\u0648\u0644 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629</button>
     <div class="cl-controls cl-incoming-ctls cl-hidden">
       <button class="cl-ctl cl-end" data-act="decline" title="\u0631\u0641\u0636" aria-label="\u0631\u0641\u0636 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629"><span>\u{1F4DE}</span></button>
       <button class="cl-ctl cl-accept" data-act="accept" title="\u0642\u0628\u0648\u0644" aria-label="\u0642\u0628\u0648\u0644 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629">\u{1F4DE}</button>
+    </div>
+    <div class="cl-mini cl-hidden" dir="rtl">
+      <b class="cl-mini-name"></b>
+      <button class="cl-mini-accept" data-act="accept" type="button">\u0642\u0628\u0648\u0644</button>
+      <button class="cl-mini-decline" data-act="decline" type="button">\u0631\u0641\u0636</button>
+      <button data-act="expand" type="button">\u0641\u062A\u062D</button>
     </div>
     <div class="cl-controls cl-active-ctls cl-hidden">
       <button class="cl-ctl" data-act="mute" title="\u0643\u062A\u0645 \u0627\u0644\u0645\u064A\u0643\u0631\u0648\u0641\u0648\u0646" aria-label="\u0643\u062A\u0645 \u0627\u0644\u0645\u064A\u0643\u0631\u0648\u0641\u0648\u0646">\u{1F399}\uFE0F</button>
@@ -603,12 +624,15 @@
       name: $(".cl-name", root),
       status: $(".cl-status", root),
       incomingCtls: $(".cl-incoming-ctls", root),
+      chatBtn: $('[data-act="chat"]', root),
+      mini: $(".cl-mini", root),
+      miniName: $(".cl-mini-name", root),
       activeCtls: $(".cl-active-ctls", root),
       muteBtn: $('[data-act="mute"]', root),
       camBtn: $('[data-act="camera"]', root),
       speakerBtn: $('[data-act="speaker"]', root)
     };
-    root.addEventListener("click", (e) => {
+    const onOverlayClick = (e) => {
       if (c.audioBlocked) playRemote(c);
       const btn = e.target.closest("[data-act]");
       if (!btn || c.ended) return;
@@ -620,7 +644,14 @@
       else if (act === "camera") toggleCamera(c);
       else if (act === "speaker") toggleSpeaker(c);
       else if (act === "playaudio") playRemote(c);
-    });
+      else if (act === "chat") enterChatWhileRinging(c);
+      else if (act === "expand") {
+        c.minimized = false;
+        updateOverlay(c);
+      }
+    };
+    root.addEventListener("click", onOverlayClick);
+    (_a2 = c.ui.mini) == null ? void 0 : _a2.addEventListener("click", onOverlayClick);
     updateOverlay(c);
   }
   function statusText(c) {
@@ -646,7 +677,17 @@
     name.textContent = nameOf(peer, c.peerName || "\u0645\u0633\u062A\u062E\u062F\u0645 \u0647\u062F\u0631\u0647");
     status.textContent = statusText(c);
     const incoming = c.state === "incoming";
+    const minimized = incoming && c.minimized;
+    root.classList.toggle("cl-hidden", minimized);
+    if (c.ui.mini) {
+      if (minimized && c.ui.mini.parentElement !== document.body)
+        document.body.appendChild(c.ui.mini);
+      c.ui.mini.classList.toggle("cl-hidden", !minimized);
+      if (c.ui.miniName)
+        c.ui.miniName.textContent = "\u{1F4DE} " + nameOf(peer, c.peerName || "\u0645\u0643\u0627\u0644\u0645\u0629 \u0648\u0627\u0631\u062F\u0629");
+    }
     incomingCtls.classList.toggle("cl-hidden", !incoming);
+    if (c.ui.chatBtn) c.ui.chatBtn.classList.toggle("cl-hidden", !incoming);
     activeCtls.classList.toggle("cl-hidden", incoming);
     camBtn.classList.toggle("cl-hidden", c.kind !== "video");
     const hasLocalVideo = !!((_a2 = c.localStream) == null ? void 0 : _a2.getVideoTracks().length);
@@ -721,9 +762,21 @@
     }
   }
   function removeOverlay(c) {
-    var _a2, _b;
-    (_b = (_a2 = c.ui) == null ? void 0 : _a2.root) == null ? void 0 : _b.remove();
+    var _a2, _b, _c, _d;
+    (_b = (_a2 = c.ui) == null ? void 0 : _a2.mini) == null ? void 0 : _b.remove();
+    (_d = (_c = c.ui) == null ? void 0 : _c.root) == null ? void 0 : _d.remove();
     c.ui = null;
+  }
+  async function enterChatWhileRinging(c) {
+    var _a2, _b;
+    if (!isLive(c) || c.state !== "incoming") return;
+    c.minimized = true;
+    updateOverlay(c);
+    let chatId = c.chatId;
+    if (!chatId) chatId = await resolveDmChatId(c.peerId);
+    if (chatId && H().openChat) H().openChat(chatId);
+    else if (c.peerId) (_b = (_a2 = H()).startDm) == null ? void 0 : _b.call(_a2, c.peerId);
+    else toast("\u062A\u0639\u0630\u0631 \u0641\u062A\u062D \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629 \u2014 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0645\u0627 \u0632\u0627\u0644\u062A \u062A\u0631\u0646");
   }
   async function retrySilentMic(c) {
     if (c.ended || c.micRetried || !c.pc) return;
@@ -910,7 +963,7 @@
     }
   }
   function finish(c, { state = "ended", signalEvent = null, msg = null, toastText = null } = {}) {
-    var _a2;
+    var _a2, _b, _c;
     if (!c || c.ended) return;
     c.ended = true;
     if (cur === c) cur = null;
@@ -918,12 +971,16 @@
     clearTimeout(c.disconnectTimer);
     clearInterval(c.timerInt);
     stopRing();
+    try {
+      (_b = (_a2 = window.HadrahPush) == null ? void 0 : _a2.stopIncomingCall) == null ? void 0 : _b.call(_a2, c.callId || "");
+    } catch (e) {
+    }
     const durationSec = c.answeredAt ? Math.max(0, Math.round((Date.now() - c.answeredAt) / 1e3)) : 0;
     stopStream(c.localStream);
     c.localStream = null;
     nativeCallAudioEnd();
     try {
-      (_a2 = c.pc) == null ? void 0 : _a2.close();
+      (_c = c.pc) == null ? void 0 : _c.close();
     } catch (e) {
     }
     c.pc = null;
@@ -1072,7 +1129,7 @@
     }
   }
   function onOffer(payload) {
-    var _a2;
+    var _a2, _b, _c;
     if (!(payload == null ? void 0 : payload.callId) || !payload.from || payload.from === ((_a2 = me()) == null ? void 0 : _a2.id) || !payload.sdp) return;
     if (cur && !cur.ended || gcur && !gcur.ended) {
       if (!cur || cur.callId !== payload.callId) {
@@ -1093,7 +1150,12 @@
     cur = c;
     adoptPendingIce(c);
     showOverlay(c);
-    startRing(true, payload.from);
+    let nativeRinging = false;
+    try {
+      nativeRinging = !!((_c = (_b = window.HadrahPush) == null ? void 0 : _b.isIncomingRinging) == null ? void 0 : _c.call(_b, c.callId));
+    } catch (e) {
+    }
+    if (!nativeRinging) startRing(true, payload.from);
     c.ringTimer = setTimeout(() => {
       if (isLive(c) && c.state === "incoming") {
         finish(c, {
@@ -1105,10 +1167,10 @@
       }
     }, INCOMING_TIMEOUT_MS);
     c.verifyPromise = (async () => {
-      var _a3, _b, _c;
+      var _a3, _b2, _c2;
       try {
-        await ((_b = (_a3 = H()).getProfiles) == null ? void 0 : _b.call(_a3, [c.peerId]));
-        const p = (_c = H().profilesCache) == null ? void 0 : _c.get(c.peerId);
+        await ((_b2 = (_a3 = H()).getProfiles) == null ? void 0 : _b2.call(_a3, [c.peerId]));
+        const p = (_c2 = H().profilesCache) == null ? void 0 : _c2.get(c.peerId);
         if (p && isLive(c)) {
           c.peerProfile = p;
           updateOverlay(c);
@@ -1452,6 +1514,55 @@
       </span>
     </div>`;
   }
+  function missedSeenAt() {
+    return localStorage.getItem("hadrah-calls-seen-at") || "1970-01-01T00:00:00.000Z";
+  }
+  function setMissedBadge(count) {
+    const btn = document.querySelector('[data-pane="calls"]');
+    if (!btn) return;
+    btn.style.position = "relative";
+    let badge = btn.querySelector(".cl-nav-badge");
+    if (!count) {
+      badge == null ? void 0 : badge.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("em");
+      badge.className = "cl-nav-badge";
+      btn.appendChild(badge);
+    }
+    badge.textContent = count > 99 ? "99+" : String(count);
+  }
+  async function refreshMissedBadge(announce = false) {
+    if (!sb() || !me()) return 0;
+    try {
+      const { data, error } = await sb().from("calls").select("id,caller_id,started_at").eq("callee_id", me().id).eq("state", "missed").gt("started_at", missedSeenAt()).order("started_at", { ascending: false }).limit(100);
+      if (error) throw error;
+      const count = (data || []).length;
+      setMissedBadge(paneVisible() ? 0 : count);
+      if (announce && count && !paneVisible()) {
+        toast(count === 1 ? "\u0644\u062F\u064A\u0643 \u0645\u0643\u0627\u0644\u0645\u0629 \u0641\u0627\u0626\u062A\u0629 \u2014 \u0627\u0641\u062A\u062D \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A" : `\u0644\u062F\u064A\u0643 ${count} \u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0641\u0627\u0626\u062A\u0629 \u2014 \u0627\u0641\u062A\u062D \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A`);
+      }
+      return count;
+    } catch (e) {
+      return 0;
+    }
+  }
+  function markCallsSeen() {
+    localStorage.setItem("hadrah-calls-seen-at", (/* @__PURE__ */ new Date()).toISOString());
+    setMissedBadge(0);
+  }
+  async function cleanupStaleRinging() {
+    if (!sb() || !me()) return;
+    const cutoff = new Date(Date.now() - INCOMING_TIMEOUT_MS).toISOString();
+    try {
+      await sb().from("calls").update({
+        state: "missed",
+        ended_at: (/* @__PURE__ */ new Date()).toISOString()
+      }).eq("callee_id", me().id).eq("state", "ringing").lt("started_at", cutoff);
+    } catch (e) {
+    }
+  }
   async function loadLog() {
     var _a2, _b, _c;
     const list = $("#cl-log-list");
@@ -1463,6 +1574,7 @@
     logLoading = true;
     logDirty = false;
     try {
+      await cleanupStaleRinging();
       const { data, error } = await sb().from("calls").select("*").or(`caller_id.eq.${me().id},callee_id.eq.${me().id}`).order("started_at", { ascending: false }).limit(100);
       if (error) throw error;
       const rows = data || [];
@@ -1471,6 +1583,7 @@
         await ((_b = (_a2 = H()).getProfiles) == null ? void 0 : _b.call(_a2, otherIds));
       } catch (e) {
       }
+      markCallsSeen();
       list.innerHTML = rows.length ? rows.map(logRowHtml).join("") : `<div class="cl-empty">\u0644\u0627 \u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0628\u0639\u062F \u2014 \u0627\u0636\u063A\u0637 \xAB\u0645\u0643\u0627\u0644\u0645\u0629 \u062C\u062F\u064A\u062F\u0629\xBB<br>\u0623\u0648 \u0627\u062A\u0635\u0644 \u0645\u0646 \u062F\u0627\u062E\u0644 \u0623\u064A \u0645\u062D\u0627\u062F\u062B\u0629 \u{1F4DE}</div>`;
     } catch (e) {
       console.warn("[calls] load log failed", e);
@@ -2287,7 +2400,7 @@
     await gEnterMesh(g);
   }
   function gOnInvite(payload) {
-    var _a2;
+    var _a2, _b, _c;
     if (!(payload == null ? void 0 : payload.callId) || !payload.from || payload.from === ((_a2 = me()) == null ? void 0 : _a2.id)) return;
     if (gBusy()) {
       if (!gcur || gcur.callId !== payload.callId) {
@@ -2305,7 +2418,12 @@
     });
     gcur = g;
     gShowOverlay(g);
-    startRing(true, payload.from);
+    let gNativeRinging = false;
+    try {
+      gNativeRinging = !!((_c = (_b = window.HadrahPush) == null ? void 0 : _b.isIncomingRinging) == null ? void 0 : _c.call(_b, g.callId));
+    } catch (e) {
+    }
+    if (!gNativeRinging) startRing(true, payload.from);
     g.ringTimer = setTimeout(() => {
       if (gLive(g) && g.state === "incoming") {
         gFinish(g, { toastText: "\u0645\u0643\u0627\u0644\u0645\u0629 \u062C\u0645\u0627\u0639\u064A\u0629 \u0641\u0627\u0626\u062A\u0629 \u2014 \u064A\u0645\u0643\u0646\u0643 \u0627\u0644\u0627\u0646\u0636\u0645\u0627\u0645 \u0645\u0646 \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0629 \u0645\u0627 \u062F\u0627\u0645\u062A \u0642\u0627\u0626\u0645\u0629" });
@@ -2398,6 +2516,7 @@
     }
   }
   function gFinish(g, { toastText = null } = {}) {
+    var _a2, _b;
     if (!g || g.ended) return;
     g.ended = true;
     if (gcur === g) gcur = null;
@@ -2405,6 +2524,10 @@
     clearInterval(g.timerInt);
     clearInterval(g.levelInt);
     stopRing();
+    try {
+      (_b = (_a2 = window.HadrahPush) == null ? void 0 : _a2.stopIncomingCall) == null ? void 0 : _b.call(_a2, g.callId || "");
+    } catch (e) {
+    }
     stopStream(g.localStream);
     g.localStream = null;
     nativeCallAudioEnd();
@@ -2487,22 +2610,39 @@
     sb().channel("calls-db-" + me().id).on(
       "postgres_changes",
       { event: "*", schema: "public", table: "calls" },
-      () => {
+      (payload) => {
+        const row = payload.new || {};
+        if (payload.eventType === "INSERT" && row.state === "ringing" && row.callee_id === me().id) {
+          recoverIncomingCall(row.id);
+        }
         clearTimeout(debounce);
-        debounce = setTimeout(refreshLogIfVisible, 400);
+        debounce = setTimeout(() => {
+          refreshLogIfVisible();
+          refreshMissedBadge(false);
+        }, 400);
       }
     ).subscribe();
   }
-  async function recoverIncomingCall(callId) {
-    if (!sb() || !me() || cur && !cur.ended || typeof gcur !== "undefined" && gcur && !gcur.ended) return;
+  async function recoverIncomingCall(callId, action = "", type = "call", chatId = "") {
+    if (!sb() || !me()) return;
+    if (type === "group_call") return recoverGroupCall(callId, action, chatId);
+    if (cur && !cur.ended && cur.callId === callId && cur.state === "incoming") {
+      if (action === "accept") acceptCall(cur);
+      else if (action === "decline") declineCall(cur);
+      else if (action === "chat") enterChatWhileRinging(cur);
+      return;
+    }
+    if (cur && !cur.ended || typeof gcur !== "undefined" && gcur && !gcur.ended) return;
     try {
-      let q = sb().from("calls").select("*").eq("callee_id", me().id).eq("state", "ringing").order("created_at", { ascending: false }).limit(1);
+      await cleanupStaleRinging();
+      let q = sb().from("calls").select("*").eq("callee_id", me().id).eq("state", "ringing").order("started_at", { ascending: false }).limit(1);
       if (callId) q = sb().from("calls").select("*").eq("id", callId).limit(1);
-      const { data } = await q;
+      const { data, error } = await q;
+      if (error) throw error;
       const row = data == null ? void 0 : data[0];
       if (!row || row.callee_id !== me().id) return;
-      const age = Date.now() - new Date(row.created_at).getTime();
-      if (row.state !== "ringing" || age > INCOMING_TIMEOUT_MS || !row.offer_sdp) {
+      const age = Date.now() - new Date(row.started_at).getTime();
+      if (row.state !== "ringing" || !(age >= 0) || age > INCOMING_TIMEOUT_MS || !row.offer_sdp) {
         if (row.state === "ringing") {
           try {
             await sb().from("calls").update({
@@ -2511,7 +2651,9 @@
             }).eq("id", row.id);
           } catch (e) {
           }
-          if (callId) toast("\u0627\u0646\u062A\u0647\u062A \u0647\u0630\u0647 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u2014 \u0641\u0627\u0626\u062A\u0629");
+          if (callId) toast("\u0627\u0646\u062A\u0647\u062A \u0647\u0630\u0647 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u2014 \u062A\u062C\u062F\u0647\u0627 \u0641\u0627\u0626\u062A\u0629 \u0641\u064A \u062A\u0628\u0648\u064A\u0628 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A");
+          refreshMissedBadge(false);
+          refreshLogIfVisible();
         }
         return;
       }
@@ -2520,17 +2662,80 @@
         from: row.caller_id,
         kind: row.kind,
         sdp: row.offer_sdp,
-        chatId: row.chat_id
+        chatId: row.chat_id || chatId || null
       });
+      if (cur && cur.callId === row.id && cur.state === "incoming") {
+        if (action === "accept") acceptCall(cur);
+        else if (action === "decline") declineCall(cur);
+        else if (action === "chat") enterChatWhileRinging(cur);
+      }
     } catch (e) {
       console.warn("[calls] recover failed", e);
     }
   }
-  window.__hadrahIncomingCall = (callId) => {
-    recoverIncomingCall(callId || null);
+  async function recoverGroupCall(callId, action = "", chatId = "") {
+    var _a2, _b, _c, _d, _e, _f;
+    if (!callId || !sb() || !me()) return;
+    if (gcur && !gcur.ended && gcur.callId === callId && gcur.state === "incoming") {
+      if (action === "accept") gAcceptInvite(gcur);
+      else if (action === "decline") gDeclineInvite(gcur);
+      else if (action === "chat" && chatId) (_b = (_a2 = H()).openChat) == null ? void 0 : _b.call(_a2, chatId);
+      return;
+    }
+    if (gBusy()) return;
+    try {
+      const { data: row } = await sb().from("group_calls").select("id,chat_id,starter_id,kind,state,started_at").eq("id", callId).maybeSingle();
+      if (!row || row.state === "ended") {
+        toast("\u0627\u0646\u062A\u0647\u062A \u0647\u0630\u0647 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0627\u0644\u062C\u0645\u0627\u0639\u064A\u0629");
+        return;
+      }
+      const age = Date.now() - new Date(row.started_at).getTime();
+      if (row.state === "ringing" && age > INCOMING_TIMEOUT_MS) {
+        toast("\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0631\u0646\u064A\u0646 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0627\u0644\u062C\u0645\u0627\u0639\u064A\u0629 \u2014 \u064A\u0645\u0643\u0646\u0643 \u0627\u0644\u0627\u0646\u0636\u0645\u0627\u0645 \u0645\u0646 \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0629 \u0645\u0627 \u062F\u0627\u0645\u062A \u0642\u0627\u0626\u0645\u0629");
+        if (action === "chat" && row.chat_id) (_d = (_c = H()).openChat) == null ? void 0 : _d.call(_c, row.chat_id);
+        return;
+      }
+      if (action === "decline") {
+        try {
+          await sb().from("group_call_participants").upsert({
+            call_id: row.id,
+            user_id: me().id,
+            state: "declined"
+          });
+        } catch (e) {
+        }
+        signal(row.starter_id, "g-decline", { callId: row.id, from: me().id });
+        toast("\u0631\u0641\u0636\u062A \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0627\u0644\u062C\u0645\u0627\u0639\u064A\u0629");
+        return;
+      }
+      if (action === "chat") {
+        if (row.chat_id) (_f = (_e = H()).openChat) == null ? void 0 : _f.call(_e, row.chat_id);
+        return;
+      }
+      if (action === "accept") {
+        joinGroupCall({
+          callId: row.id,
+          chatId: row.chat_id,
+          kind: row.kind,
+          starterId: row.starter_id
+        });
+        return;
+      }
+      gOnInvite({
+        callId: row.id,
+        chatId: row.chat_id,
+        kind: row.kind,
+        from: row.starter_id
+      });
+    } catch (e) {
+      console.warn("[calls] group recover failed", e);
+    }
+  }
+  window.__hadrahIncomingCall = (callId, action, type, chatId) => {
+    recoverIncomingCall(callId || null, action || "", type || "call", chatId || "");
   };
   function init() {
-    var _a2, _b;
+    var _a2, _b, _c, _d, _e, _f, _g, _h;
     if (inited) return;
     if (!sb() || !me()) {
       setTimeout(init, 700);
@@ -2540,9 +2745,28 @@
     injectStyles();
     setupPersonalChannel();
     subscribeCallRows();
-    recoverIncomingCall(((_b = (_a2 = window.HadrahPush) == null ? void 0 : _a2.pendingCallId) == null ? void 0 : _b.call(_a2)) || null);
+    const pendingId = ((_b = (_a2 = window.HadrahPush) == null ? void 0 : _a2.pendingCallId) == null ? void 0 : _b.call(_a2)) || null;
+    const pendingAction = ((_d = (_c = window.HadrahPush) == null ? void 0 : _c.pendingCallAction) == null ? void 0 : _d.call(_c)) || "";
+    const pendingType = ((_f = (_e = window.HadrahPush) == null ? void 0 : _e.pendingCallType) == null ? void 0 : _f.call(_e)) || "call";
+    recoverIncomingCall(
+      pendingId,
+      pendingAction,
+      pendingType,
+      ((_h = (_g = window.HadrahPush) == null ? void 0 : _g.pendingChatId) == null ? void 0 : _h.call(_g)) || ""
+    );
+    cleanupStaleRinging().then(() => refreshMissedBadge(true));
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) recoverIncomingCall(null);
+      if (!document.hidden) {
+        recoverIncomingCall(null);
+        cleanupStaleRinging().then(() => refreshMissedBadge(false));
+      }
+    });
+    window.addEventListener("online", () => {
+      recoverIncomingCall(null);
+      cleanupStaleRinging().then(() => {
+        refreshMissedBadge(true);
+        refreshLogIfVisible();
+      });
     });
     if (!injectChatButtons()) {
       const obs = new MutationObserver(() => {
