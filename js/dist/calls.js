@@ -1563,8 +1563,35 @@
     } catch (e) {
     }
   }
+  async function restoreCachedCallLog() {
+    var _a2, _b, _c, _d, _e, _f;
+    try {
+      const snap = await ((_b = (_a2 = H()).restoreOfflineSnapshot) == null ? void 0 : _b.call(_a2, "calls"));
+      const list = $("#cl-log-list");
+      if (!(snap == null ? void 0 : snap.rows) || !list) return false;
+      const otherIds = snap.rows.map((r) => r.caller_id === me().id ? r.callee_id : r.caller_id);
+      try {
+        await ((_d = (_c = H()).getProfiles) == null ? void 0 : _d.call(_c, otherIds));
+      } catch (e) {
+      }
+      list.innerHTML = snap.rows.length ? snap.rows.map(logRowHtml).join("") : `<div class="cl-empty">\u0644\u0627 \u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0628\u0639\u062F \u2014 \u0627\u0636\u063A\u0637 \xAB\u0645\u0643\u0627\u0644\u0645\u0629 \u062C\u062F\u064A\u062F\u0629\xBB<br>\u0623\u0648 \u0627\u062A\u0635\u0644 \u0645\u0646 \u062F\u0627\u062E\u0644 \u0623\u064A \u0645\u062D\u0627\u062F\u062B\u0629 \u{1F4DE}</div>`;
+      (_f = (_e = H()).scheduleHydrateCachedMedia) == null ? void 0 : _f.call(_e);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function cacheCallLog(rows) {
+    var _a2, _b, _c, _d;
+    (_b = (_a2 = H()).cacheOfflineSnapshot) == null ? void 0 : _b.call(_a2, "calls", { rows });
+    (_d = (_c = H()).cacheMediaUrls) == null ? void 0 : _d.call(_c, rows.map((r) => {
+      var _a3, _b2;
+      const otherId = r.caller_id === me().id ? r.callee_id : r.caller_id;
+      return (_b2 = (_a3 = H().profilesCache) == null ? void 0 : _a3.get(otherId)) == null ? void 0 : _b2.avatar_url;
+    }), 60);
+  }
   async function loadLog() {
-    var _a2, _b, _c;
+    var _a2, _b, _c, _d, _e, _f, _g, _h, _i;
     const list = $("#cl-log-list");
     if (!list || !sb() || !me()) return;
     if (logLoading) {
@@ -1573,8 +1600,9 @@
     }
     logLoading = true;
     logDirty = false;
+    const hadCached = await restoreCachedCallLog();
     try {
-      await cleanupStaleRinging();
+      if (navigator.onLine) await cleanupStaleRinging();
       const { data, error } = await sb().from("calls").select("*").or(`caller_id.eq.${me().id},callee_id.eq.${me().id}`).order("started_at", { ascending: false }).limit(100);
       if (error) throw error;
       const rows = data || [];
@@ -1585,11 +1613,16 @@
       }
       markCallsSeen();
       list.innerHTML = rows.length ? rows.map(logRowHtml).join("") : `<div class="cl-empty">\u0644\u0627 \u0645\u0643\u0627\u0644\u0645\u0627\u062A \u0628\u0639\u062F \u2014 \u0627\u0636\u063A\u0637 \xAB\u0645\u0643\u0627\u0644\u0645\u0629 \u062C\u062F\u064A\u062F\u0629\xBB<br>\u0623\u0648 \u0627\u062A\u0635\u0644 \u0645\u0646 \u062F\u0627\u062E\u0644 \u0623\u064A \u0645\u062D\u0627\u062F\u062B\u0629 \u{1F4DE}</div>`;
+      cacheCallLog(rows);
+      (_d = (_c = H()).setOfflineSyncFailed) == null ? void 0 : _d.call(_c, false);
+      (_f = (_e = H()).scheduleHydrateCachedMedia) == null ? void 0 : _f.call(_e);
     } catch (e) {
       console.warn("[calls] load log failed", e);
+      (_h = (_g = H()).setOfflineSyncFailed) == null ? void 0 : _h.call(_g, true);
+      if (hadCached) return;
       list.innerHTML = `<div class="cl-empty">\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0633\u062C\u0644 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A<br>
       <button class="cl-new-btn" id="cl-log-retry" type="button">\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629</button></div>`;
-      (_c = $("#cl-log-retry", list)) == null ? void 0 : _c.addEventListener("click", loadLog);
+      (_i = $("#cl-log-retry", list)) == null ? void 0 : _i.addEventListener("click", loadLog);
     } finally {
       logLoading = false;
       if (logDirty && paneVisible()) loadLog();
@@ -2761,6 +2794,7 @@
         cleanupStaleRinging().then(() => refreshMissedBadge(false));
       }
     });
+    window.addEventListener("hadrah:online", () => refreshLogIfVisible());
     window.addEventListener("online", () => {
       recoverIncomingCall(null);
       cleanupStaleRinging().then(() => {
