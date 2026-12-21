@@ -1,6 +1,10 @@
 (() => {
   // js/calls.js
-  var ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
+  var ICE_SERVERS = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ];
   var RING_TIMEOUT_MS = 45e3;
   var INCOMING_TIMEOUT_MS = 5e4;
   var DISCONNECT_GRACE_MS = 8e3;
@@ -173,7 +177,11 @@
     }
     const ch = sb().channel("calls-" + me().id);
     personalCh = ch;
-    ch.on("broadcast", { event: "offer" }, ({ payload }) => onOffer(payload)).on("broadcast", { event: "answer" }, ({ payload }) => onAnswer(payload)).on("broadcast", { event: "ice" }, ({ payload }) => onIce(payload)).on("broadcast", { event: "decline" }, ({ payload }) => onPeerEnd(payload, "decline")).on("broadcast", { event: "busy" }, ({ payload }) => onPeerEnd(payload, "busy")).on("broadcast", { event: "end" }, ({ payload }) => onPeerEnd(payload, "end")).on("broadcast", { event: "g-invite" }, ({ payload }) => gOnInvite(payload)).on("broadcast", { event: "g-join" }, ({ payload }) => gOnJoin(payload)).on("broadcast", { event: "g-offer" }, ({ payload }) => gOnOffer(payload)).on("broadcast", { event: "g-answer" }, ({ payload }) => gOnAnswer(payload)).on("broadcast", { event: "g-ice" }, ({ payload }) => gOnIce(payload)).on("broadcast", { event: "g-decline" }, ({ payload }) => gOnDecline(payload)).on("broadcast", { event: "g-leave" }, ({ payload }) => gOnLeave(payload)).on("broadcast", { event: "g-end" }, ({ payload }) => gOnEnd(payload)).subscribe((status) => {
+    ch.on("broadcast", { event: "offer" }, ({ payload }) => onOffer(payload)).on("broadcast", { event: "answer" }, ({ payload }) => onAnswer(payload)).on("broadcast", { event: "ice" }, ({ payload }) => onIce(payload)).on("broadcast", { event: "restart" }, ({ payload }) => onRestart(payload)).on("broadcast", { event: "restart-request" }, ({ payload }) => {
+      const c = cur;
+      if (c && !c.ended && (payload == null ? void 0 : payload.callId) === c.callId && c.direction === "out")
+        iceRestart(c);
+    }).on("broadcast", { event: "decline" }, ({ payload }) => onPeerEnd(payload, "decline")).on("broadcast", { event: "busy" }, ({ payload }) => onPeerEnd(payload, "busy")).on("broadcast", { event: "end" }, ({ payload }) => onPeerEnd(payload, "end")).on("broadcast", { event: "g-invite" }, ({ payload }) => gOnInvite(payload)).on("broadcast", { event: "g-join" }, ({ payload }) => gOnJoin(payload)).on("broadcast", { event: "g-offer" }, ({ payload }) => gOnOffer(payload)).on("broadcast", { event: "g-answer" }, ({ payload }) => gOnAnswer(payload)).on("broadcast", { event: "g-ice" }, ({ payload }) => gOnIce(payload)).on("broadcast", { event: "g-decline" }, ({ payload }) => gOnDecline(payload)).on("broadcast", { event: "g-leave" }, ({ payload }) => gOnLeave(payload)).on("broadcast", { event: "g-end" }, ({ payload }) => gOnEnd(payload)).subscribe((status) => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         setTimeout(() => {
           if (personalCh === ch) setupPersonalChannel();
@@ -190,10 +198,7 @@
     const audio = {
       echoCancellation: { ideal: true },
       noiseSuppression: { ideal: true },
-      autoGainControl: { ideal: true },
-      channelCount: { ideal: 1 },
-      sampleRate: { ideal: 48e3 },
-      latency: { ideal: 0 }
+      autoGainControl: { ideal: true }
     };
     const saver = localStorage.getItem("hadrah-lowdata") === "1";
     const video = saver ? {
@@ -263,7 +268,7 @@
     }
   }
   function defaultSpeaker(kind) {
-    return kind === "video";
+    return true;
   }
   function stopStream(stream) {
     stream == null ? void 0 : stream.getTracks().forEach((t) => {
@@ -332,8 +337,10 @@
       bundlePolicy: "max-bundle",
       // صوت+فيديو على منفذ واحد
       rtcpMuxPolicy: "require",
-      iceTransportPolicy: "all"
+      iceTransportPolicy: "all",
       // بلا TURN: مسار مباشر فقط (حدّ صادق)
+      iceCandidatePoolSize: 4
+      // مرشحات جاهزة قبل العرض = اتصال أسرع
     });
     c.pc = pc;
     c.remoteStream = new MediaStream();
@@ -401,6 +408,7 @@
       }
       c.ui.remoteAudio.volume = 1;
       c.ui.remoteAudio.muted = false;
+      nativeCallAudio(c.speakerOn);
       playRemote(c);
     }
     if (c.ui.remote && videoTracks.length) {
@@ -432,6 +440,39 @@
         c.audioBlocked = true;
         updateOverlay(c);
       });
+    }
+  }
+  async function iceRestart(c) {
+    if (!c.pc || c.ended || c.restarted) return;
+    c.restarted = true;
+    toast("\u062C\u0627\u0631\u064D \u0625\u0639\u0627\u062F\u0629 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0627\u062A\u0635\u0627\u0644\u2026");
+    try {
+      const offer = await c.pc.createOffer({ iceRestart: true });
+      await c.pc.setLocalDescription({ type: offer.type, sdp: tuneOpusSdp(offer.sdp) });
+      await signal(c.peerId, "restart", {
+        callId: c.callId,
+        sdp: { type: c.pc.localDescription.type, sdp: c.pc.localDescription.sdp }
+      });
+    } catch (e) {
+      console.warn("[calls] ice restart failed", e);
+    }
+  }
+  async function onRestart(payload) {
+    const c = cur;
+    if (!c || c.ended || (payload == null ? void 0 : payload.callId) !== c.callId || !payload.sdp || !c.pc) return;
+    try {
+      await c.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+      c.remoteSet = true;
+      await flushIce(c);
+      const answer = await c.pc.createAnswer();
+      await c.pc.setLocalDescription({ type: answer.type, sdp: tuneOpusSdp(answer.sdp) });
+      await signal(c.peerId, "answer", {
+        callId: c.callId,
+        restart: true,
+        sdp: { type: c.pc.localDescription.type, sdp: c.pc.localDescription.sdp }
+      });
+    } catch (e) {
+      console.warn("[calls] onRestart failed", e);
     }
   }
   function connectionFailed(c) {
@@ -583,7 +624,10 @@
     updateOverlay(c);
   }
   function statusText(c) {
-    if (c.answeredAt) return fmtDur((Date.now() - c.answeredAt) / 1e3);
+    if (c.answeredAt) {
+      if (c.pc && c.pc.connectionState !== "connected" && (c.inPkts == null || c.inPkts === 0)) return "\u062C\u0627\u0631\u064D \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0627\u062A\u0635\u0627\u0644\u2026";
+      return fmtDur((Date.now() - c.answeredAt) / 1e3);
+    }
     switch (c.state) {
       case "incoming":
         return `${kindLabel(c.kind)} \u0648\u0627\u0631\u062F\u0629\u2026`;
@@ -649,6 +693,12 @@
         if (s.type === "inbound-rtp" && s.kind === "audio") {
           if (typeof s.jitter === "number") jitter = Math.round(s.jitter * 1e3);
           if (typeof s.packetsLost === "number") lost = s.packetsLost;
+          if (typeof s.packetsReceived === "number") c.inPkts = s.packetsReceived;
+          if (typeof s.audioLevel === "number") c.inLevel = s.audioLevel;
+        } else if (s.type === "outbound-rtp" && s.kind === "audio") {
+          if (typeof s.bytesSent === "number") c.outBytes = s.bytesSent;
+        } else if (s.type === "media-source" && s.kind === "audio") {
+          if (typeof s.audioLevel === "number") c.micLevel = s.audioLevel;
         } else if (s.type === "inbound-rtp" && s.kind === "video") {
           if (typeof s.framesPerSecond === "number") fps = Math.round(s.framesPerSecond);
           if (s.frameWidth) res = s.frameWidth + "x" + s.frameHeight;
@@ -660,6 +710,9 @@
         rtt != null ? "rtt:" + rtt + "ms" : "",
         jitter != null ? "jitter:" + jitter + "ms" : "",
         lost != null ? "lost:" + lost : "",
+        c.inPkts != null ? "in:" + c.inPkts : "",
+        c.outBytes != null ? "out:" + Math.round(c.outBytes / 1024) + "KB" : "",
+        c.micLevel != null ? "lvl:" + c.micLevel.toFixed(2) : "",
         fps != null ? "fps:" + fps : "",
         res
       ].filter(Boolean).join(" \xB7 ");
@@ -672,19 +725,74 @@
     (_b = (_a2 = c.ui) == null ? void 0 : _a2.root) == null ? void 0 : _b.remove();
     c.ui = null;
   }
+  async function retrySilentMic(c) {
+    if (c.ended || c.micRetried || !c.pc) return;
+    c.micRetried = true;
+    try {
+      const fresh = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const newTrack = fresh.getAudioTracks()[0];
+      const sender = c.pc.getSenders().find((s) => {
+        var _a2;
+        return ((_a2 = s.track) == null ? void 0 : _a2.kind) === "audio";
+      });
+      if (!newTrack || !sender) {
+        stopStream(fresh);
+        return;
+      }
+      const old = sender.track;
+      await sender.replaceTrack(newTrack);
+      if (c.localStream) {
+        if (old) c.localStream.removeTrack(old);
+        c.localStream.addTrack(newTrack);
+      }
+      try {
+        old == null ? void 0 : old.stop();
+      } catch (e) {
+      }
+      toast("\u0623\u0639\u062F\u0646\u0627 \u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0645\u064A\u0643\u0631\u0648\u0641\u0648\u0646 \u2014 \u062A\u062D\u062F\u062B \u0627\u0644\u0622\u0646");
+    } catch (e) {
+    }
+  }
   function startTimer(c) {
     clearInterval(c.timerInt);
     let tick = 0;
     pollStats(c);
     c.timerInt = setInterval(() => {
-      var _a2;
+      var _a2, _b, _c;
       if (++tick % 4 === 0) pollStats(c);
       if (c.ended || !c.ui) return;
+      if (c.answeredAt && Date.now() - c.answeredAt > 6e3) {
+        if (!c.noAudioWarned && (c.inPkts == null || c.inPkts === 0)) {
+          c.noAudioWarned = true;
+          c.speakerOn = true;
+          nativeCallAudio(true);
+          playRemote(c);
+          updateOverlay(c);
+          toast("\u0644\u0627 \u064A\u0635\u0644 \u0635\u0648\u062A \u0645\u0646 \u0627\u0644\u0637\u0631\u0641 \u0627\u0644\u0622\u062E\u0631 \u0628\u0639\u062F \u2014 \u0641\u0639\u0651\u0644\u0646\u0627 \u0627\u0644\u0645\u0643\u0628\u0631 \u0648\u0646\u0639\u064A\u062F \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0627\u062A\u0635\u0627\u0644");
+        }
+        if (!c.restarted && Date.now() - c.answeredAt > 12e3 && (c.inPkts == null || c.inPkts === 0)) {
+          if (c.direction === "out") iceRestart(c);
+          else {
+            c.restarted = true;
+            signal(c.peerId, "restart-request", { callId: c.callId });
+            toast("\u062C\u0627\u0631\u064D \u0625\u0639\u0627\u062F\u0629 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0627\u062A\u0635\u0627\u0644\u2026");
+          }
+        }
+        if (!c.muted && c.micLevel != null && c.micLevel === 0) {
+          c.silentTicks = (c.silentTicks || 0) + 1;
+          if (c.silentTicks >= 12) retrySilentMic(c);
+        } else c.silentTicks = 0;
+      }
       c.ui.status.textContent = statusText(c);
       if (c.ui.diag) c.ui.diag.textContent = diagText(c);
       const el = c.ui.remoteAudio;
       if ((el == null ? void 0 : el.paused) && ((_a2 = c.remoteStream) == null ? void 0 : _a2.getAudioTracks().length) && !c.audioBlocked) {
         playRemote(c);
+      }
+      const vid = c.ui.remote;
+      if ((vid == null ? void 0 : vid.paused) && ((_b = c.remoteStream) == null ? void 0 : _b.getVideoTracks().length)) {
+        (_c = vid.play) == null ? void 0 : _c.call(vid).catch(() => {
+        });
       }
     }, 500);
     updateOverlay(c);
@@ -1027,6 +1135,7 @@
     })();
   }
   async function acceptCall(c) {
+    var _a2;
     if (!isLive(c) || c.state !== "incoming") return;
     if (c.verifyPromise && !await c.verifyPromise) return;
     if (!isLive(c) || c.state !== "incoming") return;
@@ -1035,6 +1144,12 @@
     stopRing();
     c.speakerOn = defaultSpeaker(c.kind);
     nativeCallAudio(c.speakerOn);
+    try {
+      ringCtx = ringCtx || new (window.AudioContext || window.webkitAudioContext)();
+      (_a2 = ringCtx.resume) == null ? void 0 : _a2.call(ringCtx).catch(() => {
+      });
+    } catch (e) {
+    }
     updateOverlay(c);
     const media = await acquireMedia(c.kind);
     if (!isLive(c)) {
@@ -1088,16 +1203,20 @@
   async function onAnswer(payload) {
     const c = cur;
     if (!c || c.ended || c.direction !== "out" || (payload == null ? void 0 : payload.callId) !== c.callId || !payload.sdp) return;
-    if (c.remoteSet || !c.pc) return;
+    if (!c.pc) return;
+    if (c.remoteSet && !payload.restart) return;
     try {
       await c.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
       c.remoteSet = true;
       await flushIce(c);
       if (!isLive(c)) return;
+      if (payload.restart) return;
       clearTimeout(c.ringTimer);
       stopRing();
       c.answeredAt = Date.now();
       c.state = "active";
+      nativeCallAudio(c.speakerOn);
+      attachRemote(c);
       startTimer(c);
     } catch (e) {
       console.warn("[calls] setRemoteDescription(answer) failed", e);
