@@ -151,11 +151,63 @@
           loadFeed();
         }));
       }
+      const feedCacheKey = () => "reels:" + tab + ":" + (tagFilter || "") + ":" + (collectionFilter || "");
+      async function restoreCachedFeed() {
+        var _a, _b;
+        try {
+          const snap = await ((_a = H.restoreOfflineSnapshot) == null ? void 0 : _a.call(H, feedCacheKey()));
+          if (!(snap == null ? void 0 : snap.reels)) return false;
+          reels = snap.reels;
+          likeCounts = new Map(snap.likeCounts || []);
+          commentCounts = new Map(snap.commentCounts || []);
+          myLikes = new Set(snap.myLikes || []);
+          mySaves = new Map(snap.mySaves || []);
+          following = new Set(snap.following || []);
+          followPending = new Set(snap.followPending || []);
+          hidden = new Set(snap.hidden || []);
+          blockedAuthors = new Set(snap.blockedAuthors || []);
+          collections = snap.collections || [];
+          await H.getProfiles(reels.map((r) => r.user_id));
+          renderFilterBar();
+          renderFeed();
+          (_b = H.scheduleHydrateCachedMedia) == null ? void 0 : _b.call(H);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      function cacheFeedSnapshot() {
+        var _a, _b;
+        (_a = H.cacheOfflineSnapshot) == null ? void 0 : _a.call(H, feedCacheKey(), {
+          reels,
+          likeCounts: [...likeCounts.entries()],
+          commentCounts: [...commentCounts.entries()],
+          myLikes: [...myLikes],
+          mySaves: [...mySaves.entries()],
+          following: [...following],
+          followPending: [...followPending],
+          hidden: [...hidden],
+          blockedAuthors: [...blockedAuthors],
+          collections
+        });
+        (_b = H.cacheMediaUrls) == null ? void 0 : _b.call(H, [
+          ...reels.slice(0, 18).flatMap((r) => {
+            var _a2;
+            return [
+              r.cover_url,
+              (_a2 = H.profilesCache.get(r.user_id)) == null ? void 0 : _a2.avatar_url
+            ];
+          }),
+          ...lowData() ? [] : reels.slice(0, 6).map((r) => r.media_url)
+        ], 42);
+      }
       async function loadFeed() {
-        var _a;
+        var _a, _b, _c, _d;
         if (loading) return;
         loading = true;
-        feed.innerHTML = `<div class="rl-state"><div class="rl-spinner"></div><p>\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0631\u064A\u0644\u0627\u062A\u2026</p></div>`;
+        const hadCached = await restoreCachedFeed();
+        if (!hadCached)
+          feed.innerHTML = `<div class="rl-state"><div class="rl-spinner"></div><p>\u062C\u0627\u0631\u064D \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0631\u064A\u0644\u0627\u062A\u2026</p></div>`;
         try {
           const sb = H.sb, me = H.me;
           const [fol, hid, blk] = await Promise.all([
@@ -184,6 +236,7 @@
             if (!ids.length) {
               reels = [];
               renderFeed();
+              cacheFeedSnapshot();
               return;
             }
             query = query.in("id", ids);
@@ -199,13 +252,21 @@
           await H.getProfiles(reels.map((r) => r.user_id));
           if (tab === "all" && !tagFilter) rankReels();
           renderFeed();
+          cacheFeedSnapshot();
+          (_a = H.setOfflineSyncFailed) == null ? void 0 : _a.call(H, false);
         } catch (e) {
+          (_b = H.setOfflineSyncFailed) == null ? void 0 : _b.call(H, true);
+          if (hadCached || reels.length) {
+            renderFeed();
+            (_c = H.scheduleHydrateCachedMedia) == null ? void 0 : _c.call(H);
+            return;
+          }
           feed.innerHTML = `
           <div class="rl-state">
             <p>\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0631\u064A\u0644\u0627\u062A${(e == null ? void 0 : e.message) ? ": " + esc(e.message) : ""}</p>
             <button type="button" class="rl-btn rl-btn-primary" id="rl-retry">\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629</button>
           </div>`;
-          (_a = feed.querySelector("#rl-retry")) == null ? void 0 : _a.addEventListener("click", loadFeed);
+          (_d = feed.querySelector("#rl-retry")) == null ? void 0 : _d.addEventListener("click", loadFeed);
         } finally {
           loading = false;
           loaded = true;
@@ -321,6 +382,7 @@
       </article>`;
       }
       function renderFeed() {
+        var _a;
         observer.disconnect();
         currentId = null;
         if (!reels.length) {
@@ -333,6 +395,7 @@
           observer.observe(el);
         });
         feed.scrollTop = 0;
+        (_a = H.scheduleHydrateCachedMedia) == null ? void 0 : _a.call(H);
       }
       function refreshItem(id) {
         var _a;
@@ -371,7 +434,7 @@
         });
       }
       async function countView(id) {
-        if (countedViews.has(id)) return;
+        if (!navigator.onLine || countedViews.has(id)) return;
         countedViews.add(id);
         const r = reelById(id);
         try {
@@ -1452,6 +1515,10 @@ ${r.media_url}`;
           pauseAll();
         }
       }).observe(pane, { attributes: true, attributeFilter: ["class"] });
+      window.addEventListener("hadrah:online", () => {
+        loaded = false;
+        if (paneVisible()) loadFeed();
+      });
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) pauseAll();
         else if (paneVisible() && currentId && !lowData())
