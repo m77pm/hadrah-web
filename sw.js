@@ -1,6 +1,6 @@
 // هدره — service worker: app-shell cache for installability + fast loads.
 // API/realtime traffic is never cached.
-const CACHE = "hadrah-shell-v1.2.33"; // bump with every release so old shell is dropped
+const CACHE = "hadrah-shell-v1.2.34"; // bump with every release so old shell is dropped
 const SHELL = [
   ".",
   "index.html",
