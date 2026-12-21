@@ -154,18 +154,8 @@
   var offlineSyncing = false;
   var isOfflineNow = () => !navigator.onLine || offlineSyncFailed;
   function renderOfflineBanner() {
-    let el = document.querySelector("#offline-banner");
-    if (!isOfflineNow() || !me) {
-      el == null ? void 0 : el.remove();
-      return;
-    }
-    if (!el) {
-      el = document.createElement("div");
-      el.id = "offline-banner";
-      el.setAttribute("role", "status");
-      document.body.appendChild(el);
-    }
-    el.textContent = "\u{1F4F4} \u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u2014 \u062A\u0639\u0631\u0636 \u0646\u0633\u062E\u0629 \u062C\u0647\u0627\u0632\u0643 \u0627\u0644\u0645\u062D\u0644\u064A\u0629";
+    var _a4;
+    (_a4 = document.querySelector("#offline-banner")) == null ? void 0 : _a4.remove();
   }
   async function cacheOfflineSnapshot(kind, data) {
     if (!me || !window.indexedDB) return;
@@ -1117,7 +1107,7 @@
     profilesCache.set(me.id, me);
     return true;
   }
-  async function getProfiles(ids) {
+  async function getProfiles(ids, localOnly = false) {
     const wanted = [...new Set(ids)].filter(Boolean);
     const missing = wanted.filter((id) => !profilesCache.has(id));
     if (missing.length && window.indexedDB) {
@@ -1130,7 +1120,7 @@
       }));
     }
     const stillMissing = wanted.filter((id) => !profilesCache.has(id));
-    if (stillMissing.length) {
+    if (stillMissing.length && !localOnly) {
       try {
         const { data, error } = await sb.from("profiles").select("*").in("id", stillMissing);
         if (!error) {
@@ -1247,7 +1237,9 @@
       return false;
     }
   }
+  var messagesMemoryCache = /* @__PURE__ */ new Map();
   async function cacheMessages(chatId, msgs) {
+    messagesMemoryCache.set(chatId, msgs);
     if (!me || !window.indexedDB) return;
     try {
       const keep = (msgs || []).filter((m) => m.id && !m.expires_at).slice(-300).map(stripForCache);
@@ -1267,7 +1259,7 @@
       if (!((_a4 = snap == null ? void 0 : snap.msgs) == null ? void 0 : _a4.length)) return null;
       const now = Date.now();
       const msgs = snap.msgs.filter((m) => !m.expires_at || new Date(m.expires_at) > now);
-      await getProfiles(msgs.map((m) => m.sender_id));
+      await getProfiles(msgs.map((m) => m.sender_id), true);
       await decryptMessages(msgs);
       return msgs;
     } catch (e) {
@@ -3343,25 +3335,35 @@
     selectedMsgs.clear();
     renderMsgSelectBar();
     applyChatWallpaper(currentChat);
-    if (navigator.onLine) {
+    updateComposerState();
+    const memoryMsgs = messagesMemoryCache.get(chatId);
+    if (memoryMsgs == null ? void 0 : memoryMsgs.length) {
+      currentMessages = memoryMsgs;
+      renderMessages();
+    }
+    const loadingMessages = loadMessages();
+    (async () => {
+      if (navigator.onLine) {
+        try {
+          await sb.rpc("cleanup_expired");
+        } catch (e) {
+        }
+      }
+      await refreshBlocked().catch(() => {
+      });
+      if ((currentChat == null ? void 0 : currentChat.chat.id) === chatId) updateComposerState();
       try {
-        await sb.rpc("cleanup_expired");
+        const { data: mems } = await sb.from("chat_members").select("*").eq("chat_id", chatId);
+        if ((mems == null ? void 0 : mems.length) && (currentChat == null ? void 0 : currentChat.chat.id) === chatId) {
+          currentChat.others = mems.filter((x) => x.user_id !== me.id);
+          const mine = mems.find((x) => x.user_id === me.id);
+          if (mine) Object.assign(currentChat.member, mine);
+          renderMessages();
+        }
       } catch (e) {
       }
-    }
-    await refreshBlocked().catch(() => {
-    });
-    updateComposerState();
-    try {
-      const { data: mems } = await sb.from("chat_members").select("*").eq("chat_id", chatId);
-      if (mems == null ? void 0 : mems.length) {
-        currentChat.others = mems.filter((x) => x.user_id !== me.id);
-        const mine = mems.find((x) => x.user_id === me.id);
-        if (mine) Object.assign(currentChat.member, mine);
-      }
-    } catch (e) {
-    }
-    await loadMessages();
+    })();
+    await loadingMessages;
     renderPinnedBar();
     if (navigator.onLine) {
       loadScheduled();
