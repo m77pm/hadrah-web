@@ -23,6 +23,8 @@ body{
   max-width:560px; margin:0 auto; height:100vh;height:100dvh; overflow:hidden;
 }
 .hidden{display:none!important}
+html.has-session #view-auth{display:none!important}
+html.has-session #view-main{display:flex!important}
 button{font-family:inherit; cursor:pointer; background:none;border:none;color:inherit}
 input,textarea,select{font-family:inherit}
 .view{height:100vh;height:100dvh; display:flex; flex-direction:column}
