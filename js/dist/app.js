@@ -69,8 +69,8 @@
   addPasswordEyes();
   new MutationObserver((muts) => {
     if (muts.some((m) => [...m.addedNodes].some((n) => {
-      var _a3, _b;
-      return n.nodeType === 1 && (((_a3 = n.matches) == null ? void 0 : _a3.call(n, 'input[type="password"]')) || ((_b = n.querySelector) == null ? void 0 : _b.call(n, 'input[type="password"]')));
+      var _a4, _b;
+      return n.nodeType === 1 && (((_a4 = n.matches) == null ? void 0 : _a4.call(n, 'input[type="password"]')) || ((_b = n.querySelector) == null ? void 0 : _b.call(n, 'input[type="password"]')));
     })))
       addPasswordEyes();
   }).observe(document.body, { childList: true, subtree: true });
@@ -132,15 +132,15 @@
     t._h = setTimeout(() => t.classList.add("hidden"), 2600);
   }
   function canSeePhoto(p) {
-    var _a3;
+    var _a4;
     if (!(p == null ? void 0 : p.avatar_url)) return false;
     if (!me || p.id === me.id) return true;
-    const v = ((_a3 = p.privacy) == null ? void 0 : _a3.photo) || "everyone";
+    const v = ((_a4 = p.privacy) == null ? void 0 : _a4.photo) || "everyone";
     if (v === "nobody") return false;
     if (v === "contacts") {
       return chats.some((e) => {
-        var _a4;
-        return e.chat.type === "dm" && ((_a4 = e.partner) == null ? void 0 : _a4.id) === p.id;
+        var _a5;
+        return e.chat.type === "dm" && ((_a5 = e.partner) == null ? void 0 : _a5.id) === p.id;
       });
     }
     return true;
@@ -150,8 +150,164 @@
     const name = (p == null ? void 0 : p.display_name) || (p == null ? void 0 : p.name) || "\u0647\u062F\u0631\u0647";
     return `<span class="avatar ${cls}" style="background:${avColor((p == null ? void 0 : p.id) || name)}">${esc(initials(name))}</span>`;
   }
-  var APP_VERSION = "1.2.36";
-  var APP_VERSION_CODE = 42;
+  var offlineSyncFailed = false;
+  var offlineSyncing = false;
+  var isOfflineNow = () => !navigator.onLine || offlineSyncFailed;
+  function renderOfflineBanner() {
+    let el = document.querySelector("#offline-banner");
+    if (!isOfflineNow() || !me) {
+      el == null ? void 0 : el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "offline-banner";
+      el.setAttribute("role", "status");
+      document.body.appendChild(el);
+    }
+    el.textContent = "\u{1F4F4} \u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u2014 \u062A\u0639\u0631\u0636 \u0646\u0633\u062E\u0629 \u062C\u0647\u0627\u0632\u0643 \u0627\u0644\u0645\u062D\u0644\u064A\u0629";
+  }
+  async function cacheOfflineSnapshot(kind, data) {
+    if (!me || !window.indexedDB) return;
+    try {
+      await idbPut(
+        "offline",
+        me.id + ":" + kind,
+        { at: (/* @__PURE__ */ new Date()).toISOString(), data }
+      );
+      for (const profile of profilesCache.values())
+        if (profile == null ? void 0 : profile.id) await idbPut("profiles", profile.id, profile);
+    } catch (e) {
+    }
+  }
+  async function restoreOfflineSnapshot(kind) {
+    var _a4;
+    if (!me || !window.indexedDB) return null;
+    try {
+      const snap = await idbGet("offline", me.id + ":" + kind);
+      return (_a4 = snap == null ? void 0 : snap.data) != null ? _a4 : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  var MEDIA_CACHE = "hadrah-media-v1";
+  var MEDIA_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+  var mediaCacheQueue = /* @__PURE__ */ new Set();
+  var mediaCacheRunning = false;
+  async function cacheMediaUrls(urls, limit = 36) {
+    var _a4;
+    if (!window.caches || !navigator.onLine) return;
+    [...new Set((urls || []).filter((u) => typeof u === "string" && /^https:\/\//.test(u)))].slice(0, limit).forEach((u) => mediaCacheQueue.add(u.split("#")[0]));
+    if (mediaCacheRunning) return;
+    mediaCacheRunning = true;
+    try {
+      const cache = await caches.open(MEDIA_CACHE);
+      while (mediaCacheQueue.size && navigator.onLine) {
+        const url = mediaCacheQueue.values().next().value;
+        mediaCacheQueue.delete(url);
+        try {
+          if (await cache.match(url)) continue;
+          const res = await fetch(url, { credentials: "omit" });
+          if (!res.ok) continue;
+          const len = Number(res.headers.get("content-length") || 0);
+          if (len > MEDIA_CACHE_MAX_BYTES) {
+            try {
+              await ((_a4 = res.body) == null ? void 0 : _a4.cancel());
+            } catch (e) {
+            }
+            continue;
+          }
+          const blob = await res.blob();
+          if (!blob.size || blob.size > MEDIA_CACHE_MAX_BYTES) continue;
+          await cache.put(url, new Response(blob, {
+            headers: { "Content-Type": blob.type || res.headers.get("content-type") || "application/octet-stream" }
+          }));
+        } catch (e) {
+        }
+      }
+      const keys = await cache.keys();
+      for (const req of keys.slice(0, Math.max(0, keys.length - 160)))
+        await cache.delete(req);
+    } catch (e) {
+    } finally {
+      mediaCacheRunning = false;
+    }
+  }
+  async function cachedMediaUrl(url) {
+    if (!url || !window.caches) return null;
+    try {
+      const cache = await caches.open(MEDIA_CACHE);
+      const res = await cache.match(String(url).split("#")[0]);
+      if (!res) return null;
+      return URL.createObjectURL(await res.blob());
+    } catch (e) {
+      return null;
+    }
+  }
+  async function hydrateCachedMedia(root = document) {
+    if (navigator.onLine || !window.caches || !(root == null ? void 0 : root.querySelectorAll)) return;
+    const els = root.querySelectorAll(
+      "img[src^='http'],video[src^='http'],audio[src^='http'],video[poster^='http']"
+    );
+    await Promise.all([...els].slice(0, 80).map(async (el) => {
+      for (const attr of ["src", "poster"]) {
+        const url = el.getAttribute(attr);
+        if (!url || !/^https:\/\//.test(url) || el.dataset["cached" + attr]) continue;
+        const blobUrl = await cachedMediaUrl(url);
+        if (blobUrl && el.isConnected) {
+          el.dataset["cached" + attr] = "1";
+          el.setAttribute(attr, blobUrl);
+          if (el.tagName === "VIDEO") {
+            try {
+              el.load();
+            } catch (e) {
+            }
+          }
+        }
+      }
+    }));
+  }
+  var _hydrateTimer = null;
+  function scheduleHydrateCachedMedia() {
+    if (navigator.onLine) return;
+    clearTimeout(_hydrateTimer);
+    _hydrateTimer = setTimeout(() => hydrateCachedMedia(document), 60);
+  }
+  async function syncAfterReconnect() {
+    if (!me || offlineSyncing || !navigator.onLine) return;
+    offlineSyncing = true;
+    offlineSyncFailed = false;
+    try {
+      await loadMyProfile().catch(() => null);
+      await Promise.allSettled([
+        loadChats(),
+        loadNotes(),
+        loadStatuses(),
+        loadChannels(),
+        loadChatLists()
+      ]);
+      if (currentChat) await loadMessages().catch(() => {
+      });
+      renderOfflineBanner();
+      window.dispatchEvent(new Event("hadrah:online"));
+      if (!offlineSyncFailed) toast("\u0639\u0627\u062F \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u2014 \u062A\u0645\u062A \u0645\u0632\u0627\u0645\u0646\u0629 \u0647\u062F\u0631\u0647 \u2705");
+    } finally {
+      offlineSyncing = false;
+    }
+  }
+  window.addEventListener("offline", () => {
+    offlineSyncFailed = true;
+    renderOfflineBanner();
+    scheduleHydrateCachedMedia();
+  });
+  window.addEventListener("online", () => {
+    offlineSyncFailed = false;
+    renderOfflineBanner();
+    syncAfterReconnect();
+  });
+  new MutationObserver(scheduleHydrateCachedMedia).observe(document.body, { childList: true, subtree: true });
+  var APP_VERSION = "1.2.37";
+  var APP_VERSION_CODE = 43;
   var updateForce = false;
   async function checkForUpdate() {
     try {
@@ -204,7 +360,7 @@
     if (e.target.id === "modal" && !updateForce) closeModal();
   });
   function closeChatView() {
-    var _a3;
+    var _a4;
     const vc = $("#view-chat");
     vc.classList.remove("open");
     clearTimeout(chatCloseTimer);
@@ -216,7 +372,7 @@
     }
     currentChat = null;
     try {
-      (_a3 = window.HadrahPush) == null ? void 0 : _a3.setForegroundChat("");
+      (_a4 = window.HadrahPush) == null ? void 0 : _a4.setForegroundChat("");
     } catch (e) {
     }
     if (sb) loadChats();
@@ -580,23 +736,23 @@
     }
   });
   function persistNativeSession(session) {
-    var _a3;
+    var _a4;
     try {
-      if (session == null ? void 0 : session.refresh_token) (_a3 = window.HadrahSession) == null ? void 0 : _a3.save(session.refresh_token);
+      if (session == null ? void 0 : session.refresh_token) (_a4 = window.HadrahSession) == null ? void 0 : _a4.save(session.refresh_token);
     } catch (e) {
     }
   }
   function clearNativeSession() {
-    var _a3;
+    var _a4;
     try {
-      (_a3 = window.HadrahSession) == null ? void 0 : _a3.clear();
+      (_a4 = window.HadrahSession) == null ? void 0 : _a4.clear();
     } catch (e) {
     }
   }
   async function restoreNativeSession() {
-    var _a3;
+    var _a4;
     try {
-      const rt = (_a3 = window.HadrahSession) == null ? void 0 : _a3.load();
+      const rt = (_a4 = window.HadrahSession) == null ? void 0 : _a4.load();
       if (!rt) return null;
       const { data, error } = await sb.auth.refreshSession({ refresh_token: rt });
       if (error || !(data == null ? void 0 : data.session)) return null;
@@ -638,52 +794,100 @@
       $("#recovery-save").disabled = false;
     }
   });
-  async function loadMyProfile() {
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user) return null;
-    let { data } = await sb.from("profiles").select("*").eq("id", user.id).single();
-    if (!data) {
-      const meta = user.user_metadata || {};
-      let base = String(meta.user_name || meta.preferred_username || (user.email || "user").split("@")[0]).toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 20);
-      if (base.length < 3) base = "user_" + base;
-      const display = meta.full_name || meta.name || base;
-      for (let i = 0; i < 5 && !data; i++) {
-        const username = i === 0 ? base : base + "_" + Math.random().toString(36).slice(2, 6);
-        const ins = await sb.from("profiles").insert({ id: user.id, username, display_name: display }).select().single();
-        data = ins.data;
-      }
-    }
-    me = data;
-    if (me) {
-      profilesCache.set(me.id, me);
-      try {
-        localStorage.setItem("hadrah-me-cache", JSON.stringify(me));
-      } catch (e) {
-      }
-    }
-    return me;
-  }
-  async function enterApp() {
-    var _a3, _b;
-    let optimistic = false;
+  function cachedMyProfile() {
     try {
       const cached = JSON.parse(localStorage.getItem("hadrah-me-cache") || "null");
-      if ((cached == null ? void 0 : cached.id) && document.documentElement.classList.contains("has-session")) {
+      return (cached == null ? void 0 : cached.id) ? cached : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  async function loadMyProfile() {
+    try {
+      const { data: { user }, error: userErr } = await sb.auth.getUser();
+      if (!user) {
+        const cached = cachedMyProfile();
+        if (cached && (isOfflineNow() || userErr)) {
+          me = cached;
+          profilesCache.set(me.id, me);
+          return me;
+        }
+        return null;
+      }
+      let { data, error } = await sb.from("profiles").select("*").eq("id", user.id).single();
+      if (!data && error && isOfflineNow()) {
+        const cached = cachedMyProfile();
+        if ((cached == null ? void 0 : cached.id) === user.id) {
+          me = cached;
+          profilesCache.set(me.id, me);
+          return me;
+        }
+      }
+      if (!data) {
+        const meta = user.user_metadata || {};
+        let base = String(meta.user_name || meta.preferred_username || (user.email || "user").split("@")[0]).toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 20);
+        if (base.length < 3) base = "user_" + base;
+        const display = meta.full_name || meta.name || base;
+        for (let i = 0; i < 5 && !data; i++) {
+          const username = i === 0 ? base : base + "_" + Math.random().toString(36).slice(2, 6);
+          const ins = await sb.from("profiles").insert({ id: user.id, username, display_name: display }).select().single();
+          data = ins.data;
+        }
+      }
+      me = data;
+      if (me) {
+        profilesCache.set(me.id, me);
+        try {
+          localStorage.setItem("hadrah-me-cache", JSON.stringify(me));
+        } catch (e) {
+        }
+      }
+      return me;
+    } catch (e) {
+      const cached = cachedMyProfile();
+      if (cached) {
         me = cached;
         profilesCache.set(me.id, me);
-        optimistic = true;
-        $("#view-auth").classList.add("hidden");
-        $("#view-main").classList.remove("hidden");
-        applyUserSettings();
-        restoreCachedChats();
+        return me;
       }
-    } catch (e) {
+      return null;
     }
-    if (!await loadMyProfile()) {
-      let { data: { session } } = await sb.auth.getSession().catch(() => ({ data: {} }));
-      if (!session) session = await restoreNativeSession();
-      if (!(session && await loadMyProfile())) {
-        if (!session) {
+  }
+  var appEntered = false;
+  async function enterApp() {
+    var _a4, _b;
+    const cached = cachedMyProfile();
+    if (cached && document.documentElement.classList.contains("has-session")) {
+      me = cached;
+      profilesCache.set(me.id, me);
+      $("#view-auth").classList.add("hidden");
+      $("#view-main").classList.remove("hidden");
+      applyUserSettings();
+      renderSettings();
+      renderOfflineBanner();
+      await Promise.allSettled([
+        restoreCachedChats(),
+        restoreCachedNotes(),
+        restoreCachedStatuses(),
+        restoreCachedChannels(),
+        restoreCachedChatLists()
+      ]);
+      scheduleHydrateCachedMedia();
+    }
+    const profile = await loadMyProfile().catch(() => null);
+    if (!profile) {
+      let session = null;
+      try {
+        session = (await sb.auth.getSession()).data.session;
+      } catch (e) {
+      }
+      if (!session && navigator.onLine) session = await restoreNativeSession();
+      if (session && await loadMyProfile().catch(() => null)) {
+      } else if (cached && isOfflineNow()) {
+        me = cached;
+        profilesCache.set(me.id, me);
+      } else {
+        if (!session && navigator.onLine) {
           document.documentElement.classList.remove("has-session");
           try {
             localStorage.removeItem("hadrah-me-cache");
@@ -691,6 +895,7 @@
           }
           $("#view-main").classList.add("hidden");
           $("#view-auth").classList.remove("hidden");
+          renderOfflineBanner();
         }
         return;
       }
@@ -699,7 +904,7 @@
     $("#view-auth").classList.add("hidden");
     $("#view-main").classList.remove("hidden");
     try {
-      (_b = (_a3 = window.HadrahMedia) == null ? void 0 : _a3.ensureFolders) == null ? void 0 : _b.call(_a3);
+      (_b = (_a4 = window.HadrahMedia) == null ? void 0 : _a4.ensureFolders) == null ? void 0 : _b.call(_a4);
     } catch (e) {
     }
     applyUserSettings();
@@ -707,19 +912,39 @@
       await ensureE2eeKey();
     } catch (e) {
     }
-    await restoreCachedChats();
-    await Promise.all([loadChats(), loadNotes(), loadStatuses(), loadChannels(), loadChatLists()]);
+    await Promise.allSettled([
+      restoreCachedChats(),
+      restoreCachedNotes(),
+      restoreCachedStatuses(),
+      restoreCachedChannels(),
+      restoreCachedChatLists()
+    ]);
     renderSettings();
-    subscribeGlobal();
+    renderOfflineBanner();
+    scheduleHydrateCachedMedia();
+    if (!appEntered) {
+      appEntered = true;
+      subscribeGlobal();
+      startScheduledLoop();
+      registerPushToken();
+      resumeLiveShare();
+      startPresence();
+      window.__hadrahReady = true;
+      window.dispatchEvent(new Event("hadrah:ready"));
+      consumeInvite();
+    }
+    offlineSyncFailed = !navigator.onLine;
+    await Promise.allSettled([
+      loadChats(),
+      loadNotes(),
+      loadStatuses(),
+      loadChannels(),
+      loadChatLists()
+    ]);
+    if (!navigator.onLine) offlineSyncFailed = true;
+    renderOfflineBanner();
     maybeAutoCloudBackup();
     maybePromptCloudRestore();
-    startScheduledLoop();
-    registerPushToken();
-    resumeLiveShare();
-    startPresence();
-    window.__hadrahReady = true;
-    window.dispatchEvent(new Event("hadrah:ready"));
-    consumeInvite();
   }
   async function savePushToken(token) {
     if (!token || !me) return;
@@ -743,9 +968,9 @@
     if (chatId && me) openChat(chatId);
   };
   function registerPushToken() {
-    var _a3, _b, _c;
+    var _a4, _b, _c;
     try {
-      if (!((_a3 = window.HadrahPush) == null ? void 0 : _a3.firebaseReady())) return;
+      if (!((_a4 = window.HadrahPush) == null ? void 0 : _a4.firebaseReady())) return;
       window.HadrahPush.fetchToken();
       if (!((_c = (_b = window.HadrahPush).hasPendingCall) == null ? void 0 : _c.call(_b))) {
         const pending = window.HadrahPush.pendingChatId();
@@ -757,7 +982,7 @@
   var _presenceStarted = false;
   var _accessToken = null;
   async function touchPresence() {
-    var _a3;
+    var _a4;
     if (!sb || !me || document.hidden) return;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     me.last_seen_at = now;
@@ -766,7 +991,7 @@
     } catch (e) {
     }
     try {
-      _accessToken = ((_a3 = (await sb.auth.getSession()).data.session) == null ? void 0 : _a3.access_token) || _accessToken;
+      _accessToken = ((_a4 = (await sb.auth.getSession()).data.session) == null ? void 0 : _a4.access_token) || _accessToken;
     } catch (e) {
     }
   }
@@ -795,13 +1020,13 @@
     if (_presenceStarted) return;
     _presenceStarted = true;
     document.addEventListener("visibilitychange", () => {
-      var _a3, _b;
+      var _a4, _b;
       if (document.hidden) finalPresence();
       else {
         touchPresence();
         if (currentChat) {
           try {
-            (_b = (_a3 = window.HadrahPush) == null ? void 0 : _a3.clearChatNotification) == null ? void 0 : _b.call(_a3, currentChat.chat.id);
+            (_b = (_a4 = window.HadrahPush) == null ? void 0 : _a4.clearChatNotification) == null ? void 0 : _b.call(_a4, currentChat.chat.id);
           } catch (e) {
           }
         }
@@ -828,8 +1053,8 @@
     }, 3e4);
   }
   var isOnline = (p) => {
-    var _a3;
-    return !!(p == null ? void 0 : p.last_seen_at) && (((_a3 = p.privacy) == null ? void 0 : _a3.last_seen) || "everyone") !== "nobody" && Date.now() - new Date(p.last_seen_at) < 7e4;
+    var _a4;
+    return !!(p == null ? void 0 : p.last_seen_at) && (((_a4 = p.privacy) == null ? void 0 : _a4.last_seen) || "everyone") !== "nobody" && Date.now() - new Date(p.last_seen_at) < 7e4;
   };
   function fmtLastSeen(ts) {
     const d = new Date(ts), now = /* @__PURE__ */ new Date();
@@ -893,10 +1118,30 @@
     return true;
   }
   async function getProfiles(ids) {
-    const missing = [...new Set(ids)].filter((id) => id && !profilesCache.has(id));
-    if (missing.length) {
-      const { data } = await sb.from("profiles").select("*").in("id", missing);
-      (data || []).forEach((p) => profilesCache.set(p.id, p));
+    const wanted = [...new Set(ids)].filter(Boolean);
+    const missing = wanted.filter((id) => !profilesCache.has(id));
+    if (missing.length && window.indexedDB) {
+      await Promise.all(missing.map(async (id) => {
+        try {
+          const p = await idbGet("profiles", id);
+          if (p == null ? void 0 : p.id) profilesCache.set(p.id, p);
+        } catch (e) {
+        }
+      }));
+    }
+    const stillMissing = wanted.filter((id) => !profilesCache.has(id));
+    if (stillMissing.length) {
+      try {
+        const { data, error } = await sb.from("profiles").select("*").in("id", stillMissing);
+        if (!error) {
+          (data || []).forEach((p) => profilesCache.set(p.id, p));
+          if (window.indexedDB)
+            for (const p of data || []) idbPut("profiles", p.id, p).catch(() => {
+            });
+          cacheMediaUrls((data || []).map((p) => p.avatar_url), 60);
+        }
+      } catch (e) {
+      }
     }
     return profilesCache;
   }
@@ -917,10 +1162,10 @@
   };
   function idbOpen() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open("hadrah-local", 2);
+      const req = indexedDB.open("hadrah-local", 3);
       req.onupgradeneeded = () => {
         const db = req.result;
-        for (const store of ["keys", "archive", "chats", "messages", "profiles"])
+        for (const store of ["keys", "archive", "chats", "messages", "profiles", "offline"])
           if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
       };
       req.onsuccess = () => resolve(req.result);
@@ -977,18 +1222,26 @@
     }
   }
   async function restoreCachedChats() {
-    var _a3;
+    var _a4;
     if (!me || !window.indexedDB || chats.length) return false;
     try {
       const snap = await idbGet("chats", me.id);
-      if (!((_a3 = snap == null ? void 0 : snap.entries) == null ? void 0 : _a3.length)) return false;
+      if (!((_a4 = snap == null ? void 0 : snap.entries) == null ? void 0 : _a4.length)) return false;
       chats = snap.entries;
       chats.forEach((e) => {
         if (e.partner) profilesCache.set(e.partner.id, e.partner);
       });
+      await getProfiles(chats.flatMap((e) => {
+        var _a5;
+        return [
+          (_a5 = e.partner) == null ? void 0 : _a5.id,
+          ...(e.others || []).map((o) => o.user_id)
+        ];
+      }));
       await decryptMessages(chats.map((c) => c.last).filter(Boolean));
       renderChatList();
       renderChips();
+      scheduleHydrateCachedMedia();
       return true;
     } catch (e) {
       return false;
@@ -1007,11 +1260,11 @@
     }
   }
   async function restoreCachedMessages(chatId) {
-    var _a3;
+    var _a4;
     if (!me || !window.indexedDB) return null;
     try {
       const snap = await idbGet("messages", me.id + ":" + chatId);
-      if (!((_a3 = snap == null ? void 0 : snap.msgs) == null ? void 0 : _a3.length)) return null;
+      if (!((_a4 = snap == null ? void 0 : snap.msgs) == null ? void 0 : _a4.length)) return null;
       const now = Date.now();
       const msgs = snap.msgs.filter((m) => !m.expires_at || new Date(m.expires_at) > now);
       await getProfiles(msgs.map((m) => m.sender_id));
@@ -1022,7 +1275,7 @@
     }
   }
   async function clearLocalCache() {
-    for (const store of ["chats", "messages", "profiles"])
+    for (const store of ["chats", "messages", "profiles", "offline"])
       try {
         await idbClear(store);
       } catch (e) {
@@ -1055,8 +1308,8 @@
   var pubId = (jwk) => jwk ? jwk.x + "." + jwk.y : "";
   var partnerPub = (profile) => parsePub(profile == null ? void 0 : profile.e2ee_public_key);
   var e2eeSupported = () => {
-    var _a3;
-    return !!(((_a3 = window.crypto) == null ? void 0 : _a3.subtle) && window.indexedDB);
+    var _a4;
+    return !!(((_a4 = window.crypto) == null ? void 0 : _a4.subtle) && window.indexedDB);
   };
   async function ensureE2eeKey() {
     if (!me || !e2eeSupported()) return null;
@@ -1147,8 +1400,8 @@
     return buildDmTextPayload(entry.partner, text);
   }
   var isE2eeMsg = (m) => {
-    var _a3, _b;
-    return !!((_b = (_a3 = m == null ? void 0 : m.meta) == null ? void 0 : _a3.e2ee) == null ? void 0 : _b.ct);
+    var _a4, _b;
+    return !!((_b = (_a4 = m == null ? void 0 : m.meta) == null ? void 0 : _a4.e2ee) == null ? void 0 : _b.ct);
   };
   async function decryptMessage(m) {
     if (!m || !isE2eeMsg(m) || m._plain !== void 0) return m;
@@ -1363,9 +1616,9 @@
     return data;
   }
   async function restoreBackupData(data) {
-    var _a3;
+    var _a4;
     const summary = { key: false, settings: false, archived: 0, ownerMismatch: false };
-    if (((_a3 = data.owner) == null ? void 0 : _a3.id) !== me.id) summary.ownerMismatch = true;
+    if (((_a4 = data.owner) == null ? void 0 : _a4.id) !== me.id) summary.ownerMismatch = true;
     if (data.e2ee_private_jwk && !summary.ownerMismatch) {
       const priv = await crypto.subtle.importKey(
         "jwk",
@@ -1426,12 +1679,12 @@
     return blob.size;
   }
   async function cloudBackupMeta() {
-    var _a3;
+    var _a4;
     try {
       const { data } = await sb.storage.from("backups").list(me.id, { limit: 10 });
       const f = (data || []).find((x) => x.name === "backup.json");
       if (!f) return null;
-      return { at: f.updated_at || f.created_at, size: ((_a3 = f.metadata) == null ? void 0 : _a3.size) || null };
+      return { at: f.updated_at || f.created_at, size: ((_a4 = f.metadata) == null ? void 0 : _a4.size) || null };
     } catch (e) {
       return null;
     }
@@ -1592,8 +1845,8 @@
     $("#sched-bar-btn").onclick = () => scheduledListModal(currentChat.chat.id);
   }
   async function scheduledPreview(s) {
-    var _a3, _b;
-    if ((_b = (_a3 = s.meta) == null ? void 0 : _a3.e2ee) == null ? void 0 : _b.ct) {
+    var _a4, _b;
+    if ((_b = (_a4 = s.meta) == null ? void 0 : _a4.e2ee) == null ? void 0 : _b.ct) {
       const fake = { sender_id: me.id, meta: s.meta, body: "" };
       await decryptMessage(fake);
       return fake._plain != null ? "\u{1F512} " + fake._plain : "\u{1F512} \u0631\u0633\u0627\u0644\u0629 \u0645\u0634\u0641\u0651\u0631\u0629 \u0645\u062C\u062F\u0648\u0644\u0629";
@@ -1836,8 +2089,8 @@
     }
   }
   async function translateOnDevice(text, from, to) {
-    var _a3, _b;
-    if (!((_a3 = window.Translator) == null ? void 0 : _a3.availability)) return null;
+    var _a4, _b;
+    if (!((_a4 = window.Translator) == null ? void 0 : _a4.availability)) return null;
     try {
       const avail = await window.Translator.availability(
         { sourceLanguage: from, targetLanguage: to }
@@ -1857,7 +2110,7 @@
     }
   }
   async function translateViaMyMemory(text, from, to) {
-    var _a3;
+    var _a4;
     const chunks = [];
     let rest = text.slice(0, 4e3);
     while (rest.length > 450) {
@@ -1877,7 +2130,7 @@
       const r = await fetch(url);
       if (!r.ok) throw new Error("http-" + r.status);
       const d = await r.json();
-      const t = ((_a3 = d == null ? void 0 : d.responseData) == null ? void 0 : _a3.translatedText) || "";
+      const t = ((_a4 = d == null ? void 0 : d.responseData) == null ? void 0 : _a4.translatedText) || "";
       if ((d == null ? void 0 : d.quotaFinished) || /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID/i.test(t) || String(d == null ? void 0 : d.responseStatus) !== "200")
         throw new Error("quota");
       out.push(t);
@@ -1885,12 +2138,12 @@
     return out.join(" ");
   }
   function translateModal(m) {
-    var _a3;
+    var _a4;
     const text = (m.kind === "text" ? msgText(m) : m.body || "").trim();
     if (!text || isE2eeMsg(m) && m._plain == null)
       return toast("\u0644\u0627 \u0646\u0635 \u0642\u0627\u0628\u0644\u0627\u064B \u0644\u0644\u062A\u0631\u062C\u0645\u0629 \u0641\u064A \u0647\u0630\u0647 \u0627\u0644\u0631\u0633\u0627\u0644\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632");
     const from0 = detectLang(text);
-    const uiLang = ((_a3 = me == null ? void 0 : me.settings) == null ? void 0 : _a3.language) === "en" ? "en" : "ar";
+    const uiLang = ((_a4 = me == null ? void 0 : me.settings) == null ? void 0 : _a4.language) === "en" ? "en" : "ar";
     const to0 = from0 === uiLang ? uiLang === "ar" ? "en" : "ar" : uiLang;
     const sel = (id, val) => `<select id="${id}" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px">
     ${Object.entries(TR_LANGS).map(([k, v]) => `<option value="${k}" ${k === val ? "selected" : ""}>${v}</option>`).join("")}</select>`;
@@ -1930,8 +2183,8 @@
     };
   }
   async function compressImageFile(file, maxDim = 1280, quality = 0.72) {
-    var _a3;
-    if (!lowData || !((_a3 = file == null ? void 0 : file.type) == null ? void 0 : _a3.startsWith("image/")) || /gif|svg/.test(file.type) || file.size <= 18e4) return file;
+    var _a4;
+    if (!lowData || !((_a4 = file == null ? void 0 : file.type) == null ? void 0 : _a4.startsWith("image/")) || /gif|svg/.test(file.type) || file.size <= 18e4) return file;
     try {
       let bmp = null;
       if (window.createImageBitmap) bmp = await createImageBitmap(file).catch(() => null);
@@ -1986,9 +2239,12 @@
   async function loadChats() {
     const { data: members, error: membersErr } = await sb.from("chat_members").select("*, chats(*)").eq("user_id", me.id);
     if (membersErr || !members) {
+      offlineSyncFailed = true;
+      renderOfflineBanner();
       if (!chats.length) await restoreCachedChats();
       return;
     }
+    renderOfflineBanner();
     const rows = (members || []).filter((m) => m.chats);
     const chatIds = rows.map((m) => m.chat_id);
     let others = [];
@@ -1998,7 +2254,7 @@
     }
     await getProfiles(others.map((o) => o.user_id));
     chats = await Promise.all(rows.map(async (m) => {
-      var _a3;
+      var _a4;
       const { data: lastArr } = await sb.from("messages").select("*").eq("chat_id", m.chat_id).order("created_at", { ascending: false }).limit(1);
       const { count } = await sb.from("messages").select("id", { count: "exact", head: true }).eq("chat_id", m.chat_id).neq("sender_id", me.id).gt("created_at", m.last_read_at || "1970-01-01");
       const chatOthers = others.filter((o) => o.chat_id === m.chat_id && o.user_id !== me.id);
@@ -2006,7 +2262,7 @@
         chat: m.chats,
         member: m,
         others: chatOthers,
-        partner: m.chats.type === "dm" ? profilesCache.get((_a3 = chatOthers[0]) == null ? void 0 : _a3.user_id) : null,
+        partner: m.chats.type === "dm" ? profilesCache.get((_a4 = chatOthers[0]) == null ? void 0 : _a4.user_id) : null,
         last: (lastArr == null ? void 0 : lastArr[0]) || null,
         unread: count || 0
       };
@@ -2024,26 +2280,35 @@
     }
     await decryptMessages(chats.map((c) => c.last).filter(Boolean));
     chats.sort((a, b) => {
-      var _a3, _b;
-      return b.member.pinned - a.member.pinned || String(((_a3 = b.last) == null ? void 0 : _a3.created_at) || b.chat.created_at).localeCompare(String(((_b = a.last) == null ? void 0 : _b.created_at) || a.chat.created_at));
+      var _a4, _b;
+      return b.member.pinned - a.member.pinned || String(((_a4 = b.last) == null ? void 0 : _a4.created_at) || b.chat.created_at).localeCompare(String(((_b = a.last) == null ? void 0 : _b.created_at) || a.chat.created_at));
     });
     renderChatList();
     renderChips();
     cacheChatsSnapshot();
+    cacheMediaUrls(chats.flatMap((e) => {
+      var _a4, _b, _c, _d;
+      return [
+        (_a4 = e.partner) == null ? void 0 : _a4.avatar_url,
+        e.chat.avatar_url,
+        (_b = e.last) == null ? void 0 : _b.media_url,
+        (_d = (_c = e.last) == null ? void 0 : _c.meta) == null ? void 0 : _d.poster_url
+      ];
+    }), 40);
     chats.forEach((e) => {
       if (e.unread > 0) markDelivered(e.chat.id);
     });
   }
   function chatTitle(entry) {
-    var _a3, _b;
-    return entry.chat.type === "dm" ? ((_a3 = entry.partner) == null ? void 0 : _a3.display_name) || ((_b = entry.partner) == null ? void 0 : _b.username) || "\u0645\u0633\u062A\u062E\u062F\u0645 \u0647\u062F\u0631\u0647" : entry.chat.name || "\u0628\u062F\u0648\u0646 \u0627\u0633\u0645";
+    var _a4, _b;
+    return entry.chat.type === "dm" ? ((_a4 = entry.partner) == null ? void 0 : _a4.display_name) || ((_b = entry.partner) == null ? void 0 : _b.username) || "\u0645\u0633\u062A\u062E\u062F\u0645 \u0647\u062F\u0631\u0647" : entry.chat.name || "\u0628\u062F\u0648\u0646 \u0627\u0633\u0645";
   }
   function chatAvatar(entry) {
     if (entry.chat.type === "dm") return avatarHtml(entry.partner);
     return avatarHtml({ id: entry.chat.id, name: entry.chat.name, avatar_url: entry.chat.avatar_url });
   }
   function previewText(m) {
-    var _a3, _b;
+    var _a4, _b;
     if (!m) return "\u0627\u0628\u062F\u0623 \u0627\u0644\u0647\u062F\u0631\u0647\u2026";
     if (m.kind === "image") return "\u{1F4F7} \u0635\u0648\u0631\u0629";
     if (m.kind === "video") return "\u{1F3A5} \u0641\u064A\u062F\u064A\u0648";
@@ -2051,15 +2316,29 @@
     if (m.kind === "file") return "\u{1F4CE} " + (m.file_name || "\u0645\u0644\u0641");
     if (m.kind === "sticker") return "\u{1F3F7}\uFE0F \u0645\u0644\u0635\u0642 " + (m.body || "");
     if (m.kind === "gif") return "\u{1F39E}\uFE0F GIF " + (m.body || "");
-    if (m.kind === "poll") return "\u{1F4CA} \u0627\u0633\u062A\u0637\u0644\u0627\u0639: " + (((_a3 = m.meta) == null ? void 0 : _a3.question) || m.body || "");
+    if (m.kind === "poll") return "\u{1F4CA} \u0627\u0633\u062A\u0637\u0644\u0627\u0639: " + (((_a4 = m.meta) == null ? void 0 : _a4.question) || m.body || "");
     if (m.kind === "event") return "\u{1F4C5} \u0645\u0646\u0627\u0633\u0628\u0629: " + (((_b = m.meta) == null ? void 0 : _b.title) || m.body || "");
     if (m.kind === "call") return "\u{1F4DE} \u0645\u0643\u0627\u0644\u0645\u0629";
     if (m.kind === "location") return "\u{1F4CD} \u0645\u0648\u0642\u0639 \u0645\u0628\u0627\u0634\u0631";
     return msgText(m);
   }
+  async function restoreCachedChatLists() {
+    const snap = await restoreOfflineSnapshot("chat-lists");
+    if (!(snap == null ? void 0 : snap.chatLists)) return false;
+    chatLists = snap.chatLists;
+    listItems = new Map((snap.listItems || []).map(([k, v]) => [k, new Set(v)]));
+    renderChips();
+    return true;
+  }
   async function loadChatLists() {
-    if (!me) return;
-    const { data } = await sb.from("chat_lists").select("*").eq("user_id", me.id).order("created_at");
+    if (!me) return false;
+    const { data, error } = await sb.from("chat_lists").select("*").eq("user_id", me.id).order("created_at");
+    if (error || !data) {
+      offlineSyncFailed = true;
+      renderOfflineBanner();
+      await restoreCachedChatLists();
+      return false;
+    }
     chatLists = data || [];
     listItems = /* @__PURE__ */ new Map();
     if (chatLists.length) {
@@ -2070,6 +2349,11 @@
       });
     }
     renderChips();
+    cacheOfflineSnapshot("chat-lists", {
+      chatLists,
+      listItems: [...listItems.entries()].map(([k, v]) => [k, [...v]])
+    });
+    return true;
   }
   function renderChips() {
     const base = chats.filter((e) => !e.member.archived);
@@ -2081,8 +2365,8 @@
     };
     const defs = [["all", "\u0627\u0644\u0643\u0644"], ["unread", "\u063A\u064A\u0631 \u0645\u0642\u0631\u0648\u0621\u0629"], ["fav", "\u0627\u0644\u0645\u0641\u0636\u0644\u0629"], ["groups", "\u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0627\u062A"], ["channels", "\u0627\u0644\u0642\u0646\u0648\u0627\u062A"]];
     $("#filter-chips").innerHTML = defs.map(([f, label]) => `<button data-filter="${f}" class="chip ${filter === f ? "active" : ""}">${label}${counts[f] ? ` (${counts[f]})` : ""}</button>`).join("") + chatLists.map((l) => {
-      var _a3;
-      return `<button data-filter="list:${l.id}" data-list-chip="${l.id}" class="chip ${filter === "list:" + l.id ? "active" : ""}">${esc(l.name)} (${((_a3 = listItems.get(l.id)) == null ? void 0 : _a3.size) || 0})</button>`;
+      var _a4;
+      return `<button data-filter="list:${l.id}" data-list-chip="${l.id}" class="chip ${filter === "list:" + l.id ? "active" : ""}">${esc(l.name)} (${((_a4 = listItems.get(l.id)) == null ? void 0 : _a4.size) || 0})</button>`;
     }).join("") + `<button data-filter="__newlist" class="chip" title="\u0642\u0627\u0626\u0645\u0629 \u062C\u062F\u064A\u062F\u0629">+</button>`;
     document.querySelectorAll("[data-list-chip]").forEach((el) => {
       let t;
@@ -2316,7 +2600,7 @@
     <div class="modal-actions"><button class="btn" id="m-close">\u0625\u063A\u0644\u0627\u0642</button></div>`);
     $("#m-close").onclick = closeModal;
     $("#modal-card").querySelectorAll("[data-a]").forEach((b) => b.onclick = async () => {
-      var _a3;
+      var _a4;
       const a = b.dataset.a;
       closeModal();
       if (a === "select-all") {
@@ -2333,7 +2617,7 @@
         return;
       }
       const id = single.chat.id;
-      if (a === "shortcut") copyText(single.chat.type === "dm" ? `${location.origin}${location.pathname}#@${((_a3 = single.partner) == null ? void 0 : _a3.username) || ""}` : `${location.origin}${location.pathname}#chat/${id}`, "\u0646\u064F\u0633\u062E \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631");
+      if (a === "shortcut") copyText(single.chat.type === "dm" ? `${location.origin}${location.pathname}#@${((_a4 = single.partner) == null ? void 0 : _a4.username) || ""}` : `${location.origin}${location.pathname}#chat/${id}`, "\u0646\u064F\u0633\u062E \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631");
       if (a === "info") chatInfoModal(single);
       if (a === "unread") {
         await setMemberFlag(id, { last_read_at: (/* @__PURE__ */ new Date(0)).toISOString() });
@@ -2374,9 +2658,9 @@
     renderChatList();
   }
   async function markRead(entry) {
-    var _a3, _b;
+    var _a4, _b;
     try {
-      (_b = (_a3 = window.HadrahPush) == null ? void 0 : _a3.clearChatNotification) == null ? void 0 : _b.call(_a3, entry.chat.id);
+      (_b = (_a4 = window.HadrahPush) == null ? void 0 : _a4.clearChatNotification) == null ? void 0 : _b.call(_a4, entry.chat.id);
     } catch (e) {
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -2550,10 +2834,10 @@
     input.focus();
   }
   function closeAssistant() {
-    var _a3;
+    var _a4;
     const view = $("#view-assistant");
     view.classList.remove("open");
-    (_a3 = $("#assistant-input")) == null ? void 0 : _a3.blur();
+    (_a4 = $("#assistant-input")) == null ? void 0 : _a4.blur();
     $("#view-main").classList.remove("hidden");
     clearTimeout(assistantCloseTimer);
     assistantCloseTimer = setTimeout(
@@ -2768,8 +3052,8 @@
       if (!$("#search-overlay").classList.contains("hidden")) return;
       if (e.target.closest("input,textarea,select,[contenteditable],#notes-strip,#filter-chips,.menu,#fab-new,input[type=range],.rl-rail,.rl-info,.rl-header")) return;
       PANE_ORDER.forEach((p, i) => {
-        var _a3;
-        if (Math.abs(i - paneIndex) <= 1) (_a3 = $("#pane-" + p)) == null ? void 0 : _a3.classList.remove("pane-off");
+        var _a4;
+        if (Math.abs(i - paneIndex) <= 1) (_a4 = $("#pane-" + p)) == null ? void 0 : _a4.classList.remove("pane-off");
       });
       drag = {
         id: e.pointerId,
@@ -2834,6 +3118,8 @@
   })();
   var _btnComm = $("#btn-new-community");
   if (_btnComm) _btnComm.addEventListener("click", () => createGroupModal("community"));
+  var _a3;
+  (_a3 = $("#nearby-room-row")) == null ? void 0 : _a3.addEventListener("click", () => offlineChatModal());
   $("#fab-new").addEventListener("click", () => {
     openModal(`<h3>\u0645\u062D\u0627\u062F\u062B\u0629 \u062C\u062F\u064A\u062F\u0629</h3>
     <label>\u0627\u0628\u062D\u062B \u0628\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645
@@ -3017,18 +3303,18 @@
     };
   }
   function presenceText(entry) {
-    var _a3;
+    var _a4;
     if (entry.chat.type !== "dm")
       return (entry.memberCount || entry.others.length + 1) + " \u0639\u0636\u0648" + (entry.chat.hide_members ? " \xB7 \u0627\u0644\u0623\u0639\u0636\u0627\u0621 \u0645\u062E\u0641\u064A\u0648\u0646" : "");
     const partner = entry.partner;
-    const priv = ((_a3 = partner == null ? void 0 : partner.privacy) == null ? void 0 : _a3.last_seen) || "everyone";
+    const priv = ((_a4 = partner == null ? void 0 : partner.privacy) == null ? void 0 : _a4.last_seen) || "everyone";
     if (priv === "nobody") return "@" + ((partner == null ? void 0 : partner.username) || "");
     if (isOnline(partner)) return "\u0645\u062A\u0635\u0644 \u0627\u0644\u0622\u0646";
     if (partner == null ? void 0 : partner.last_seen_at) return "\u0622\u062E\u0631 \u0638\u0647\u0648\u0631 " + fmtLastSeen(partner.last_seen_at);
     return "@" + ((partner == null ? void 0 : partner.username) || "");
   }
   async function openChat(chatId, highlightId = null) {
-    var _a3, _b, _c;
+    var _a4, _b, _c;
     currentChat = chats.find((c) => c.chat.id === chatId);
     if (!currentChat) {
       await loadChats();
@@ -3040,7 +3326,7 @@
       return;
     }
     try {
-      (_a3 = window.HadrahPush) == null ? void 0 : _a3.setForegroundChat(chatId);
+      (_a4 = window.HadrahPush) == null ? void 0 : _a4.setForegroundChat(chatId);
       (_c = (_b = window.HadrahPush) == null ? void 0 : _b.clearChatNotification) == null ? void 0 : _c.call(_b, chatId);
     } catch (e) {
     }
@@ -3057,11 +3343,14 @@
     selectedMsgs.clear();
     renderMsgSelectBar();
     applyChatWallpaper(currentChat);
-    try {
-      await sb.rpc("cleanup_expired");
-    } catch (e) {
+    if (navigator.onLine) {
+      try {
+        await sb.rpc("cleanup_expired");
+      } catch (e) {
+      }
     }
-    await refreshBlocked();
+    await refreshBlocked().catch(() => {
+    });
     updateComposerState();
     try {
       const { data: mems } = await sb.from("chat_members").select("*").eq("chat_id", chatId);
@@ -3074,11 +3363,14 @@
     }
     await loadMessages();
     renderPinnedBar();
-    loadScheduled();
-    await checkPartnerKeyChange(currentChat).catch(() => {
-    });
-    await markRead(currentChat);
-    subscribeChat(chatId);
+    if (navigator.onLine) {
+      loadScheduled();
+      await checkPartnerKeyChange(currentChat).catch(() => {
+      });
+      await markRead(currentChat).catch(() => {
+      });
+      subscribeChat(chatId);
+    }
     if (highlightId) highlightMessage(highlightId);
   }
   function highlightMessage(id) {
@@ -3156,24 +3448,27 @@
   $("#chat-back").addEventListener("click", closeChatView);
   async function loadMessages() {
     const chatIdAtStart = currentChat.chat.id;
-    if (!currentMessages.length) {
-      const cached = await restoreCachedMessages(chatIdAtStart);
-      if (cached && (currentChat == null ? void 0 : currentChat.chat.id) === chatIdAtStart) {
-        currentMessages = cached;
-        renderMessages();
-      }
+    const cached = await restoreCachedMessages(chatIdAtStart);
+    if (cached && (currentChat == null ? void 0 : currentChat.chat.id) === chatIdAtStart) {
+      currentMessages = cached;
+      renderMessages();
+      scheduleHydrateCachedMedia();
     }
     const { data, error: msgsErr } = await sb.from("messages").select("*").eq("chat_id", currentChat.chat.id).order("created_at", { ascending: true }).limit(300);
     if (msgsErr || !data) {
-      if (currentMessages.length) toast("\u062F\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u2014 \u062A\u0642\u0631\u0623 \u0646\u0633\u062E\u0629 \u062C\u0647\u0627\u0632\u0643 \u0627\u0644\u0645\u062D\u0644\u064A\u0629 \u{1F4F4}");
+      offlineSyncFailed = true;
+      renderOfflineBanner();
+      scheduleHydrateCachedMedia();
       return;
     }
+    offlineSyncFailed = false;
+    renderOfflineBanner();
     const cleared = currentChat.member.cleared_at ? new Date(currentChat.member.cleared_at) : null;
     const now = Date.now();
     currentMessages = (data || []).filter((m) => (!cleared || new Date(m.created_at) > cleared) && (!m.expires_at || new Date(m.expires_at) > now));
     const landedClientIds = new Set(currentMessages.map((m) => {
-      var _a3;
-      return (_a3 = m.meta) == null ? void 0 : _a3.client_id;
+      var _a4;
+      return (_a4 = m.meta) == null ? void 0 : _a4.client_id;
     }).filter(Boolean));
     pendingMessages = pendingMessages.filter((p) => !landedClientIds.has(p.id));
     await getProfiles(currentMessages.map((m) => m.sender_id));
@@ -3201,6 +3496,14 @@
     renderMessages();
     renderPinnedBar();
     cacheMessages(currentChat.chat.id, currentMessages);
+    cacheMediaUrls(currentMessages.flatMap((m) => {
+      var _a4, _b;
+      return [
+        m.media_url,
+        (_a4 = m.meta) == null ? void 0 : _a4.poster_url,
+        (_b = profilesCache.get(m.sender_id)) == null ? void 0 : _b.avatar_url
+      ];
+    }), 48);
     currentMessages.forEach((m) => maybeAutoSaveMedia(m));
   }
   function ticksFor(m) {
@@ -3212,8 +3515,8 @@
     return delivered ? ' <span class="ticks" title="\u0648\u0635\u0644\u062A">\u2713\u2713</span>' : ' <span class="ticks" title="\u0623\u064F\u0631\u0633\u0644\u062A">\u2713</span>';
   }
   function pollHtml(m) {
-    var _a3, _b;
-    const opts = ((_a3 = m.meta) == null ? void 0 : _a3.options) || [];
+    var _a4, _b;
+    const opts = ((_a4 = m.meta) == null ? void 0 : _a4.options) || [];
     const votes = pollVotes.get(m.id) || [];
     const total = votes.length;
     const mine = votes.find((v) => v.user_id === me.id);
@@ -3231,8 +3534,8 @@
     return `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
   };
   var voiceMetaDuration = (m) => {
-    var _a3, _b;
-    const ms = Number((_a3 = m == null ? void 0 : m.meta) == null ? void 0 : _a3.duration_ms);
+    var _a4, _b;
+    const ms = Number((_a4 = m == null ? void 0 : m.meta) == null ? void 0 : _a4.duration_ms);
     if (Number.isFinite(ms) && ms > 0) return ms / 1e3;
     const sec = Number((_b = m == null ? void 0 : m.meta) == null ? void 0 : _b.duration);
     return Number.isFinite(sec) && sec > 0 ? sec : 0;
@@ -3254,7 +3557,14 @@
     activeVoice = null;
   }
   function wireVoice(el) {
-    const audio = new Audio(el.dataset.voice);
+    const audio = new Audio();
+    cachedMediaUrl(el.dataset.voice).then((url) => {
+      audio.src = url || el.dataset.voice;
+      try {
+        audio.load();
+      } catch (e) {
+      }
+    });
     audio.preload = lowData ? "none" : "metadata";
     const playBtn = el.querySelector(".v-play");
     const wave = el.querySelector(".v-wave");
@@ -3411,11 +3721,11 @@
     }
   }
   function openVideoPlayer(src, msgId) {
-    var _a3, _b;
+    var _a4, _b;
     closeVideoPlayer();
     stopActiveVoice();
     const m = currentMessages.find((x) => x.id === msgId) || pendingMessages.find((x) => x.id === msgId);
-    const knownDuration = Number((_a3 = m == null ? void 0 : m.meta) == null ? void 0 : _a3.duration) || 0;
+    const knownDuration = Number((_a4 = m == null ? void 0 : m.meta) == null ? void 0 : _a4.duration) || 0;
     const poster = ((_b = m == null ? void 0 : m.meta) == null ? void 0 : _b.poster_url) || "";
     const el = document.createElement("div");
     el.className = "video-player";
@@ -3498,10 +3808,10 @@
     });
   }
   function closeVideoPlayer() {
-    var _a3;
+    var _a4;
     const el = document.querySelector("#video-player");
     if (el) {
-      (_a3 = el.querySelector("video")) == null ? void 0 : _a3.pause();
+      (_a4 = el.querySelector("video")) == null ? void 0 : _a4.pause();
       el.remove();
     }
   }
@@ -3590,8 +3900,8 @@
     document.body.appendChild(el);
   }
   function closePhotoViewer() {
-    var _a3;
-    (_a3 = document.querySelector("#photo-viewer")) == null ? void 0 : _a3.remove();
+    var _a4;
+    (_a4 = document.querySelector("#photo-viewer")) == null ? void 0 : _a4.remove();
   }
   function renderMessages() {
     const box = $("#messages");
@@ -3602,7 +3912,7 @@
     ];
     const e2eeNotice = currentChat.chat.type !== "dm" ? "" : partnerPub(currentChat.partner) ? `<div class="e2ee-notice">\u{1F512} \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0646\u0635\u064A\u0629 \u0647\u0646\u0627 \u0645\u0634\u0641\u0651\u0631\u0629 \u0637\u0631\u0641\u0627\u064B \u0644\u0637\u0631\u0641 \u2014 \u0627\u0644\u062E\u0627\u062F\u0645 \u0644\u0627 \u064A\u0631\u0649 \u0625\u0644\u0627 \u0646\u0635\u0627\u064B \u0645\u0634\u0641\u0651\u0631\u0627\u064B. \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u063A\u064A\u0631 \u0645\u0634\u0641\u0651\u0631\u0629 \u0628\u0639\u062F.</div>` : `<div class="e2ee-notice warn">\u26A0\uFE0F \u0627\u0644\u0637\u0631\u0641 \u0627\u0644\u0622\u062E\u0631 \u0644\u0645 \u064A\u0641\u0639\u0651\u0644 \u0627\u0644\u062A\u0634\u0641\u064A\u0631 \u0628\u0639\u062F (\u0646\u0633\u062E\u0629 \u0642\u062F\u064A\u0645\u0629 \u063A\u0627\u0644\u0628\u0627\u064B) \u2014 \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0646\u0635\u064A\u0629 \u0647\u0646\u0627 \u063A\u064A\u0631 \u0645\u0634\u0641\u0651\u0631\u0629 \u062D\u062A\u0649 \u064A\u062D\u062F\u0651\u062B \u0647\u062F\u0631\u0647 \u0648\u064A\u0641\u062A\u062D\u0647.</div>`;
     box.innerHTML = e2eeNotice + allMessages.map((m) => {
-      var _a3, _b, _c, _d, _e, _f, _g, _h, _i;
+      var _a4, _b, _c, _d, _e, _f, _g, _h, _i;
       const day = new Date(m.created_at).toDateString();
       const sep = day !== lastDay ? `<div class="date-sep">${fmtDay(m.created_at)}</div>` : "";
       lastDay = day;
@@ -3615,7 +3925,7 @@
       if (m.kind === "image" && m.media_url)
         body = lowData ? `<button class="btn" data-loadimg="${esc(m.media_url)}">\u{1F4F7} \u0639\u0631\u0636 \u0627\u0644\u0635\u0648\u0631\u0629${m.file_size ? " (" + fmtSize(m.file_size) + ")" : ""} \u2014 \u062A\u0646\u0632\u064A\u0644 \u064A\u062F\u0648\u064A</button>` : `<div class="media-wrap"><img class="photo" loading="lazy" src="${esc(m.media_url)}" alt="\u0635\u0648\u0631\u0629"></div>`;
       else if (m.kind === "video" && (m.media_url || m._pending)) {
-        const poster = ((_a3 = m.meta) == null ? void 0 : _a3.poster_url) || "";
+        const poster = ((_a4 = m.meta) == null ? void 0 : _a4.poster_url) || "";
         const ar = ((_b = m.meta) == null ? void 0 : _b.width) && ((_c = m.meta) == null ? void 0 : _c.height) ? Math.max(0.45, Math.min(1.9, m.meta.width / m.meta.height)) : 0.8;
         const visual = lowData && !m._pending ? `<span class="video-fallback">\u{1F3A5}<small>${m.file_size ? fmtSize(m.file_size) + " \xB7 " : ""}\u0627\u0636\u063A\u0637 \u0644\u0644\u062A\u0634\u063A\u064A\u0644</small></span>` : poster ? `<img class="video-poster" src="${esc(poster)}" alt="\u0641\u064A\u062F\u064A\u0648">` : `<video preload="metadata" playsinline muted src="${esc(m.media_url)}#t=0.1"></video>`;
         const pend = m._pending;
@@ -3681,6 +3991,7 @@
       wireMedia(box);
     });
     wireMedia(box);
+    scheduleHydrateCachedMedia();
     wireTranscripts(box);
     wireLocationBubbles(box);
     box.querySelectorAll("[data-tr-hide]").forEach((b) => b.onclick = (e) => {
@@ -3741,7 +4052,7 @@
         icon.style.opacity = String(Math.min(1, Math.abs(shift) / 56));
       }, { passive: true });
       const endSwipe = () => {
-        var _a3;
+        var _a4;
         if (!swiping) {
           sx = 0;
           return;
@@ -3763,7 +4074,7 @@
             renderReplyBar();
             $("#composer-input").focus();
             try {
-              (_a3 = navigator.vibrate) == null ? void 0 : _a3.call(navigator, 15);
+              (_a4 = navigator.vibrate) == null ? void 0 : _a4.call(navigator, 15);
             } catch (e) {
             }
           }
@@ -4025,14 +4336,14 @@
     return data;
   }
   composerInput.addEventListener("keydown", (e) => {
-    var _a3, _b;
-    const enterSend = (_b = (_a3 = me == null ? void 0 : me.settings) == null ? void 0 : _a3.enter_to_send) != null ? _b : localStorage.getItem("hadrah-enter-send") !== "0";
+    var _a4, _b;
+    const enterSend = (_b = (_a4 = me == null ? void 0 : me.settings) == null ? void 0 : _a4.enter_to_send) != null ? _b : localStorage.getItem("hadrah-enter-send") !== "0";
     if (e.key === "Enter" && !enterSend) e.preventDefault();
   });
   $("#composer").addEventListener("submit", async (e) => {
-    var _a3, _b, _c;
+    var _a4, _b, _c;
     e.preventDefault();
-    const enterSend = (_b = (_a3 = me == null ? void 0 : me.settings) == null ? void 0 : _a3.enter_to_send) != null ? _b : localStorage.getItem("hadrah-enter-send") !== "0";
+    const enterSend = (_b = (_a4 = me == null ? void 0 : me.settings) == null ? void 0 : _a4.enter_to_send) != null ? _b : localStorage.getItem("hadrah-enter-send") !== "0";
     if (!enterSend && ((_c = e.submitter) == null ? void 0 : _c.id) !== "btn-send") return;
     const body = composerInput.value.trim();
     if (!body || !currentChat || !canPostHere()) return;
@@ -4136,10 +4447,10 @@
     const url = `${SUPABASE_URL}/storage/v1/object/media/${path}`;
     const publicUrl = sb.storage.from("media").getPublicUrl(path).data.publicUrl;
     const ok = await new Promise((resolve) => {
-      var _a3;
+      var _a4;
       const xhr = new XMLHttpRequest();
       if (opts.trackActive !== false) activeUpload = xhr;
-      (_a3 = opts.onXhr) == null ? void 0 : _a3.call(opts, xhr);
+      (_a4 = opts.onXhr) == null ? void 0 : _a4.call(opts, xhr);
       xhr.open("POST", url);
       xhr.setRequestHeader("apikey", SUPABASE_ANON_KEY);
       if (session == null ? void 0 : session.access_token)
@@ -4177,7 +4488,7 @@
   var VIDEO_MAX_MB = 50;
   var VIDEO_MAX_SEC = 180;
   async function compressVideoFile(file, info, onLabel) {
-    var _a3, _b, _c;
+    var _a4, _b, _c;
     const maxDim = Math.max(info.width || 0, info.height || 0);
     if (!info.canDecode || !window.MediaRecorder || !document.createElement("canvas").captureStream)
       return null;
@@ -4208,7 +4519,7 @@
         dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
       } catch (e) {
         try {
-          (_c = ((_a3 = v.captureStream) == null ? void 0 : _a3.call(v)) || ((_b = v.mozCaptureStream) == null ? void 0 : _b.call(v))) == null ? void 0 : _c.getAudioTracks().forEach((t) => stream.addTrack(t));
+          (_c = ((_a4 = v.captureStream) == null ? void 0 : _a4.call(v)) || ((_b = v.mozCaptureStream) == null ? void 0 : _b.call(v))) == null ? void 0 : _c.getAudioTracks().forEach((t) => stream.addTrack(t));
         } catch (e2) {
         }
         v.muted = true;
@@ -4239,8 +4550,8 @@
       );
       const chunks = [];
       rec.ondataavailable = (e) => {
-        var _a4;
-        if ((_a4 = e.data) == null ? void 0 : _a4.size) chunks.push(e.data);
+        var _a5;
+        if ((_a5 = e.data) == null ? void 0 : _a5.size) chunks.push(e.data);
       };
       const stopped = new Promise((res) => {
         rec.onstop = res;
@@ -4305,10 +4616,10 @@
     updatePendingUi(p);
   }
   function cancelPendingVideo(p) {
-    var _a3;
+    var _a4;
     p._pending.cancelled = true;
     try {
-      (_a3 = p._pending.xhr) == null ? void 0 : _a3.abort();
+      (_a4 = p._pending.xhr) == null ? void 0 : _a4.abort();
     } catch (e) {
     }
     pendingMessages = pendingMessages.filter((x) => x.id !== p.id);
@@ -4403,10 +4714,10 @@
     }
   }
   function closeMediaPreview() {
-    var _a3;
+    var _a4;
     const el = document.querySelector("#media-preview");
     if (el) {
-      (_a3 = el.querySelector("video")) == null ? void 0 : _a3.pause();
+      (_a4 = el.querySelector("video")) == null ? void 0 : _a4.pause();
       if (el._url && !el._keepUrl) URL.revokeObjectURL(el._url);
       el.remove();
     }
@@ -4762,12 +5073,12 @@
     if (a === "send") return finishRecording(true);
   }
   function cleanupRec() {
-    var _a3, _b;
+    var _a4, _b;
     stopRecTranscription();
     if (!recState) return;
     clearInterval(recState.timer);
     cancelAnimationFrame(recState.raf);
-    (_a3 = recState.stream) == null ? void 0 : _a3.getTracks().forEach((t) => t.stop());
+    (_a4 = recState.stream) == null ? void 0 : _a4.getTracks().forEach((t) => t.stop());
     (_b = recState.previewAudio) == null ? void 0 : _b.pause();
     recState = null;
     $("#btn-voice").classList.remove("rec-hold");
@@ -4891,7 +5202,7 @@
       if (e.data.size) s.chunks.push(e.data);
     };
     recorder.onstop = async () => {
-      var _a3;
+      var _a4;
       stopRecTranscription();
       const blob = new Blob(s.chunks, { type: recorder.mimeType || "audio/webm" });
       const seconds = s.seconds, wave = s.wave.slice();
@@ -4907,7 +5218,7 @@
         s.blob = blob;
         clearInterval(s.timer);
         cancelAnimationFrame(s.raf);
-        (_a3 = s.stream) == null ? void 0 : _a3.getTracks().forEach((t) => t.stop());
+        (_a4 = s.stream) == null ? void 0 : _a4.getTracks().forEach((t) => t.stop());
         renderRecBar();
         return;
       }
@@ -4923,10 +5234,10 @@
     const btn = $("#btn-voice");
     let holdTimer = null, startX = 0, startY = 0, holding = false;
     btn.addEventListener("pointerdown", (e) => {
-      var _a3;
+      var _a4;
       if (!currentChat) return;
       e.preventDefault();
-      (_a3 = btn.setPointerCapture) == null ? void 0 : _a3.call(btn, e.pointerId);
+      (_a4 = btn.setPointerCapture) == null ? void 0 : _a4.call(btn, e.pointerId);
       startX = e.clientX;
       startY = e.clientY;
       holding = false;
@@ -4968,7 +5279,7 @@
     btn.addEventListener("contextmenu", (e) => e.preventDefault());
   })();
   async function chatInfoModal(entry) {
-    var _a3, _b, _c, _d;
+    var _a4, _b, _c, _d;
     const e = entry || currentChat;
     if (!e) return;
     const { data: members } = await sb.from("chat_members").select("*").eq("chat_id", e.chat.id);
@@ -5000,7 +5311,7 @@
       <b>${isDm ? "\u0645\u0639\u0644\u0648\u0645\u0627\u062A \u062C\u0647\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644" : "\u0645\u0639\u0644\u0648\u0645\u0627\u062A " + typeLabel}</b></div>
     <div class="profile-head">${chatAvatar(e)}
       <b style="font-size:1.35rem">${esc(chatTitle(e))}</b>
-      ${isDm ? `<span class="username" dir="ltr">@${esc(((_a3 = e.partner) == null ? void 0 : _a3.username) || "")}</span>
+      ${isDm ? `<span class="username" dir="ltr">@${esc(((_a4 = e.partner) == null ? void 0 : _a4.username) || "")}</span>
         <small>${esc(presenceText(e))}</small>
         ${((_c = (_b = e.partner) == null ? void 0 : _b.privacy) == null ? void 0 : _c.about) === "nobody" ? "" : `<small style="color:var(--muted)">${esc(((_d = e.partner) == null ? void 0 : _d.about) || "")}</small>`}` : `<small>${memberTotal} \u0639\u0636\u0648${e.chat.hide_members ? " \xB7 \u0627\u0644\u0623\u0639\u0636\u0627\u0621 \u0645\u062E\u0641\u064A\u0648\u0646 \u0639\u0646 \u0628\u0639\u0636\u0647\u0645" : ""}${e.chat.type !== "group" ? e.chat.is_public ? " \xB7 \u0639\u0627\u0645" : " \xB7 \u062E\u0627\u0635" : ""}</small>
          <small style="color:var(--muted)">${esc(e.chat.description || "\u0644\u0627 \u0648\u0635\u0641 \u0628\u0639\u062F")}</small>`}
@@ -5292,13 +5603,13 @@
     };
   }
   async function reportModal(entry) {
-    var _a3;
+    var _a4;
     const e = entry || currentChat;
     const reason = prompt("\u0633\u0628\u0628 \u0627\u0644\u0625\u0628\u0644\u0627\u063A:");
     if (!reason) return;
     const { error } = await sb.from("reports").insert({
       reporter_id: me.id,
-      reported_id: (e == null ? void 0 : e.chat.type) === "dm" ? (_a3 = e.partner) == null ? void 0 : _a3.id : null,
+      reported_id: (e == null ? void 0 : e.chat.type) === "dm" ? (_a4 = e.partner) == null ? void 0 : _a4.id : null,
       chat_id: (e == null ? void 0 : e.chat.id) || null,
       reason
     });
@@ -5356,7 +5667,7 @@
     <button data-a="archive">\u{1F5C4}\uFE0F \u0623\u0631\u0634\u0641\u0629</button>
     <button data-a="leave" class="danger">${e.chat.type === "dm" ? "\u062D\u0630\u0641 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629" : "\u0645\u063A\u0627\u062F\u0631\u0629"}</button>`;
     menu.querySelectorAll("[data-a]").forEach((b) => b.onclick = async () => {
-      var _a3;
+      var _a4;
       menu.classList.add("hidden");
       const a = b.dataset.a;
       if (a === "report") reportModal(e);
@@ -5374,7 +5685,7 @@
         toast("\u0645\u064F\u0633\u062D\u062A \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629 \u0639\u0646\u062F\u0643");
       }
       if (a === "export") exportChat();
-      if (a === "shortcut") copyText(e.chat.type === "dm" ? `${location.origin}${location.pathname}#@${((_a3 = e.partner) == null ? void 0 : _a3.username) || ""}` : `${location.origin}${location.pathname}#chat/${e.chat.id}`, "\u0646\u064F\u0633\u062E \u0631\u0627\u0628\u0637 \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631");
+      if (a === "shortcut") copyText(e.chat.type === "dm" ? `${location.origin}${location.pathname}#@${((_a4 = e.partner) == null ? void 0 : _a4.username) || ""}` : `${location.origin}${location.pathname}#chat/${e.chat.id}`, "\u0646\u064F\u0633\u062E \u0631\u0627\u0628\u0637 \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631");
       if (a === "tolist") addToListModal([e.chat.id]);
       if (a === "archive") {
         await setMemberFlag(e.chat.id, { archived: true });
@@ -5393,9 +5704,9 @@
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "messages", filter: `chat_id=eq.${chatId}` },
       async (payload) => {
-        var _a3;
+        var _a4;
         if (currentMessages.some((m) => m.id === payload.new.id)) return;
-        if ((_a3 = payload.new.meta) == null ? void 0 : _a3.client_id)
+        if ((_a4 = payload.new.meta) == null ? void 0 : _a4.client_id)
           pendingMessages = pendingMessages.filter(
             (x) => x.id !== payload.new.meta.client_id
           );
@@ -5448,9 +5759,9 @@
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "messages" },
       async (payload) => {
-        var _a3, _b;
+        var _a4, _b;
         const m = payload.new;
-        if (m.sender_id !== me.id && document.hidden && ((_b = (_a3 = me.settings) == null ? void 0 : _a3.notifications) != null ? _b : localStorage.getItem("hadrah-notif") === "1") && "Notification" in window && Notification.permission === "granted") {
+        if (m.sender_id !== me.id && document.hidden && ((_b = (_a4 = me.settings) == null ? void 0 : _a4.notifications) != null ? _b : localStorage.getItem("hadrah-notif") === "1") && "Notification" in window && Notification.permission === "granted") {
           await getProfiles([m.sender_id]);
           await decryptMessage(m);
           if (!dndSilences(m.sender_id, msgText(m) || previewText(m))) {
@@ -5481,8 +5792,8 @@
         if (cached) Object.assign(cached, row);
         else profilesCache.set(row.id, row);
         chats.forEach((e) => {
-          var _a3;
-          if (e.chat.type === "dm" && ((_a3 = e.partner) == null ? void 0 : _a3.id) === row.id) e.partner = profilesCache.get(row.id);
+          var _a4;
+          if (e.chat.type === "dm" && ((_a4 = e.partner) == null ? void 0 : _a4.id) === row.id) e.partner = profilesCache.get(row.id);
         });
         refreshPresenceUI();
       }
@@ -5524,25 +5835,9 @@
     });
     playingOsc = [];
   }
-  async function loadNotes() {
-    sb.rpc("cleanup_expired_notes").then(() => {
-    }, () => {
-    });
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const { data } = await sb.from("notes").select("*").gt("expires_at", nowIso).order("created_at", { ascending: false });
-    const notes = data || [];
-    await getProfiles(notes.map((n) => n.user_id));
+  function renderNotes(notes, myReactions, myNoteReactors) {
     const mine = notes.find((n) => n.user_id === me.id);
     const others = notes.filter((n) => n.user_id !== me.id);
-    const myReactions = /* @__PURE__ */ new Map();
-    let myNoteReactors = 0;
-    if (notes.length) {
-      const { data: rx } = await sb.from("note_reactions").select("*").in("note_id", notes.map((n) => n.id));
-      (rx || []).forEach((r) => {
-        if (r.user_id === me.id) myReactions.set(r.note_id, r.emoji);
-        if (mine && r.note_id === mine.id) myNoteReactors++;
-      });
-    }
     $("#notes-strip").innerHTML = `
     <button class="note-item" id="my-note">
       ${(mine == null ? void 0 : mine.body) ? `<span class="note-bubble">${esc(mine.body)}</span>` : ""}
@@ -5582,6 +5877,52 @@
         setTimeout(loadNotes, 760);
       };
     });
+    scheduleHydrateCachedMedia();
+  }
+  async function restoreCachedNotes() {
+    const snap = await restoreOfflineSnapshot("notes");
+    if (!(snap == null ? void 0 : snap.notes)) return false;
+    const now = Date.now();
+    const notes = snap.notes.filter((n) => !n.expires_at || new Date(n.expires_at) > now);
+    await getProfiles(notes.map((n) => n.user_id));
+    renderNotes(notes, new Map(snap.myReactions || []), snap.myNoteReactors || 0);
+    return true;
+  }
+  async function loadNotes() {
+    if (navigator.onLine) sb.rpc("cleanup_expired_notes").then(() => {
+    }, () => {
+    });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const { data, error } = await sb.from("notes").select("*").gt("expires_at", nowIso).order("created_at", { ascending: false });
+    if (error || !data) {
+      offlineSyncFailed = true;
+      renderOfflineBanner();
+      await restoreCachedNotes();
+      return;
+    }
+    renderOfflineBanner();
+    const notes = data || [];
+    await getProfiles(notes.map((n) => n.user_id));
+    const mine = notes.find((n) => n.user_id === me.id);
+    const myReactions = /* @__PURE__ */ new Map();
+    let myNoteReactors = 0;
+    if (notes.length) {
+      const { data: rx } = await sb.from("note_reactions").select("*").in("note_id", notes.map((n) => n.id));
+      (rx || []).forEach((r) => {
+        if (r.user_id === me.id) myReactions.set(r.note_id, r.emoji);
+        if (mine && r.note_id === mine.id) myNoteReactors++;
+      });
+    }
+    renderNotes(notes, myReactions, myNoteReactors);
+    cacheOfflineSnapshot("notes", {
+      notes,
+      myReactions: [...myReactions.entries()],
+      myNoteReactors
+    });
+    cacheMediaUrls(notes.map((n) => {
+      var _a4;
+      return (_a4 = profilesCache.get(n.user_id)) == null ? void 0 : _a4.avatar_url;
+    }), 60);
   }
   var NOTE_EMOJIS = ["\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F44D}", "\u{1F525}"];
   function openNoteView(n, myEmoji) {
@@ -5754,49 +6095,22 @@
     }).join(", ");
     return `<span class="st-ring" style="background:conic-gradient(from -90deg, ${parts})">${avatarHtml(p)}</span>`;
   }
-  async function loadStatuses() {
-    var _a3;
-    const seq = ++statusLoadSeq;
-    const since = new Date(Date.now() - 864e5).toISOString();
-    const { data } = await sb.from("statuses").select("*").gt("created_at", since).order("created_at", { ascending: false });
-    if (seq !== statusLoadSeq) return;
-    const seenIds0 = /* @__PURE__ */ new Set();
-    const rows = [];
-    for (const s of data || []) {
-      if (seenIds0.has(s.id)) continue;
-      seenIds0.add(s.id);
-      const dup = rows.some((r) => r.user_id === s.user_id && r.kind === s.kind && (r.body || "") === (s.body || "") && (r.caption || "") === (s.caption || "") && Math.abs(new Date(r.created_at) - new Date(s.created_at)) < 6e4);
-      if (!dup) rows.push(s);
-    }
-    await getProfiles(rows.map((s) => s.user_id));
+  function renderStatuses(rows, seenByMe, viewCount = 0, likeCount = 0) {
+    var _a4;
     const byUser = /* @__PURE__ */ new Map();
     rows.forEach((s) => {
       if (!byUser.has(s.user_id)) byUser.set(s.user_id, []);
       byUser.get(s.user_id).push(s);
     });
     myStatuses = (byUser.get(me.id) || []).slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-    const seenByMe = /* @__PURE__ */ new Set();
-    const otherIds = rows.filter((s) => s.user_id !== me.id).map((s) => s.id);
-    if (otherIds.length) {
-      const { data: mv } = await sb.from("status_views").select("status_id").eq("viewer_id", me.id).in("status_id", otherIds);
-      (mv || []).forEach((v) => seenByMe.add(v.status_id));
-    }
-    let viewCount = 0, likeCount = 0;
-    if (myStatuses.length) {
-      const ids = myStatuses.map((x) => x.id);
-      const v = await sb.from("status_views").select("status_id", { count: "exact", head: true }).in("status_id", ids);
-      viewCount = v.count || 0;
-      const l = await sb.from("status_likes").select("status_id", { count: "exact", head: true }).in("status_id", ids);
-      likeCount = l.count || 0;
-    }
     const myAv = $("#my-status-avatar-wrap");
     if (myAv) myAv.innerHTML = myStatuses.length ? statusRingHtml(me, myStatuses, new Set(myStatuses.map((s) => s.id))) : avatarHtml(me);
-    (_a3 = $("#my-status-add")) == null ? void 0 : _a3.classList.toggle("hidden", myStatuses.length > 0);
+    (_a4 = $("#my-status-add")) == null ? void 0 : _a4.classList.toggle("hidden", myStatuses.length > 0);
     const myRow = $("#my-status .row-main small");
     if (myRow) myRow.textContent = myStatuses.length ? `${fmtAgoLong(myStatuses[myStatuses.length - 1].created_at)} \xB7 \u{1F441} ${viewCount} \xB7 \u2764\uFE0F ${likeCount}` : "\u0627\u0636\u063A\u0637 \u0644\u0625\u0636\u0627\u0641\u0629 \u062A\u062D\u062F\u064A\u062B \u0639\u0644\u0649 \u0627\u0644\u062D\u0627\u0644\u0629";
     const others = [...byUser.entries()].filter(([id]) => id !== me.id).filter(([id]) => {
-      var _a4, _b;
-      return (((_b = (_a4 = profilesCache.get(id)) == null ? void 0 : _a4.privacy) == null ? void 0 : _b.status) || "everyone") !== "nobody";
+      var _a5, _b;
+      return (((_b = (_a5 = profilesCache.get(id)) == null ? void 0 : _a5.privacy) == null ? void 0 : _b.status) || "everyone") !== "nobody";
     }).map(([id, list]) => ({
       id,
       list: list.slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at)),
@@ -5826,11 +6140,78 @@
       const idx = statusGroups.findIndex((g) => g.id === el.dataset.statusUser);
       if (idx >= 0) statusViewer(idx);
     });
+    scheduleHydrateCachedMedia();
+  }
+  async function restoreCachedStatuses() {
+    const snap = await restoreOfflineSnapshot("statuses");
+    if (!(snap == null ? void 0 : snap.rows)) return false;
+    const since = Date.now() - 864e5;
+    const rows = snap.rows.filter((x) => new Date(x.created_at).getTime() > since);
+    await getProfiles(rows.map((x) => x.user_id));
+    renderStatuses(
+      rows,
+      new Set(snap.seenByMe || []),
+      snap.viewCount || 0,
+      snap.likeCount || 0
+    );
+    return true;
+  }
+  async function loadStatuses() {
+    const seq = ++statusLoadSeq;
+    const since = new Date(Date.now() - 864e5).toISOString();
+    const { data, error } = await sb.from("statuses").select("*").gt("created_at", since).order("created_at", { ascending: false });
+    if (seq !== statusLoadSeq) return;
+    if (error || !data) {
+      offlineSyncFailed = true;
+      renderOfflineBanner();
+      await restoreCachedStatuses();
+      return;
+    }
+    renderOfflineBanner();
+    const seenIds0 = /* @__PURE__ */ new Set();
+    const rows = [];
+    for (const st of data || []) {
+      if (seenIds0.has(st.id)) continue;
+      seenIds0.add(st.id);
+      const dup = rows.some((r) => r.user_id === st.user_id && r.kind === st.kind && (r.body || "") === (st.body || "") && (r.caption || "") === (st.caption || "") && Math.abs(new Date(r.created_at) - new Date(st.created_at)) < 6e4);
+      if (!dup) rows.push(st);
+    }
+    await getProfiles(rows.map((st) => st.user_id));
+    const mineRows = rows.filter((st) => st.user_id === me.id);
+    const seenByMe = /* @__PURE__ */ new Set();
+    const otherIds = rows.filter((st) => st.user_id !== me.id).map((st) => st.id);
+    if (otherIds.length) {
+      const { data: mv } = await sb.from("status_views").select("status_id").eq("viewer_id", me.id).in("status_id", otherIds);
+      (mv || []).forEach((v) => seenByMe.add(v.status_id));
+    }
+    let viewCount = 0, likeCount = 0;
+    if (mineRows.length) {
+      const ids = mineRows.map((x) => x.id);
+      const v = await sb.from("status_views").select("status_id", { count: "exact", head: true }).in("status_id", ids);
+      viewCount = v.count || 0;
+      const l = await sb.from("status_likes").select("status_id", { count: "exact", head: true }).in("status_id", ids);
+      likeCount = l.count || 0;
+    }
+    if (seq !== statusLoadSeq) return;
+    renderStatuses(rows, seenByMe, viewCount, likeCount);
+    cacheOfflineSnapshot("statuses", {
+      rows,
+      seenByMe: [...seenByMe],
+      viewCount,
+      likeCount
+    });
+    cacheMediaUrls(rows.flatMap((st) => {
+      var _a4;
+      return [
+        st.media_url,
+        (_a4 = profilesCache.get(st.user_id)) == null ? void 0 : _a4.avatar_url
+      ];
+    }), 48);
   }
   function statusViewer(groupIdx, startAt = 0, openSheet = false) {
-    var _a3;
+    var _a4;
     const isMine = groupIdx === -1;
-    const list = isMine ? myStatuses : (_a3 = statusGroups[groupIdx]) == null ? void 0 : _a3.list;
+    const list = isMine ? myStatuses : (_a4 = statusGroups[groupIdx]) == null ? void 0 : _a4.list;
     if (!(list == null ? void 0 : list.length)) return;
     let i = Math.min(startAt, list.length - 1);
     let raf = null, startedAt = 0, elapsed = 0, duration = 5e3, paused = false;
@@ -5900,13 +6281,13 @@
       const st = list[i];
       const p = profilesCache.get(st.user_id) || me;
       liked = false;
-      if (!isMine) {
+      if (!isMine && navigator.onLine) {
         sb.from("status_views").upsert({ status_id: st.id, viewer_id: me.id }).then(() => {
         }, () => {
         });
         maybeSaveStatusMedia(st);
       }
-      sb.from("status_likes").select("user_id").eq("status_id", st.id).then(({ data: likes }) => {
+      if (navigator.onLine) sb.from("status_likes").select("user_id").eq("status_id", st.id).then(({ data: likes }) => {
         liked = (likes || []).some((x) => x.user_id === me.id);
         const lk2 = $("#st-like");
         if (lk2) lk2.textContent = liked ? "\u2764\uFE0F" : "\u{1F90D}";
@@ -6111,7 +6492,7 @@
         });
       };
       const sendReply = async () => {
-        var _a4;
+        var _a5;
         const txt = $("#st-reply-input").value.trim();
         if (!txt) return;
         stop();
@@ -6121,7 +6502,7 @@
         composerInput.value = `\u0631\u062F \u0639\u0644\u0649 \u062D\u0627\u0644\u062A\u0643: \xAB${caption || st.body || "\u062D\u0627\u0644\u0629"}\xBB
 ${txt}`;
         composerInput.dispatchEvent(new Event("input"));
-        (_a4 = $("#btn-send")) == null ? void 0 : _a4.click();
+        (_a5 = $("#btn-send")) == null ? void 0 : _a5.click();
       };
       const snd = $("#st-send");
       if (snd) snd.onclick = sendReply;
@@ -6159,11 +6540,11 @@ ${txt}`;
       };
       const med = $("#st-media");
       const fitMedia = (w, h) => {
-        var _a4;
+        var _a5;
         if (!w || !h) return;
         const wide = w / h > innerWidth / innerHeight;
         med.classList.toggle("fit-contain", wide);
-        (_a4 = $(".st-media-bg")) == null ? void 0 : _a4.classList.toggle("show", wide);
+        (_a5 = $(".st-media-bg")) == null ? void 0 : _a5.classList.toggle("show", wide);
       };
       if ((med == null ? void 0 : med.tagName) === "IMG") {
         if (med.complete) fitMedia(med.naturalWidth, med.naturalHeight);
@@ -6351,20 +6732,8 @@ ${txt}`;
       }
     };
   }
-  async function loadChannels() {
-    const { data } = await sb.from("chats").select("*").in("type", ["community", "channel"]).order("created_at", { ascending: false }).limit(50);
-    const rows = data || [];
+  function renderChannels(rows, counts = {}) {
     const joined = new Set(chats.map((c) => c.chat.id));
-    let counts = {};
-    if (rows.length) {
-      try {
-        const { data: data2 } = await sb.rpc("chat_member_counts", { p_chats: rows.map((r) => r.id) });
-        (data2 || []).forEach((r) => {
-          counts[r.chat_id] = Number(r.member_count);
-        });
-      } catch (e) {
-      }
-    }
     $("#channel-list").innerHTML = rows.length ? rows.map((ch) => `
     <div class="chat-row">
       ${avatarHtml({ id: ch.id, name: ch.name, avatar_url: ch.avatar_url })}
@@ -6380,6 +6749,37 @@ ${txt}`;
       openChat(b.dataset.joinCh);
     });
     document.querySelectorAll("[data-open-ch]").forEach((b) => b.onclick = () => openChat(b.dataset.openCh));
+    scheduleHydrateCachedMedia();
+  }
+  async function restoreCachedChannels() {
+    const snap = await restoreOfflineSnapshot("channels");
+    if (!(snap == null ? void 0 : snap.rows)) return false;
+    renderChannels(snap.rows, snap.counts || {});
+    return true;
+  }
+  async function loadChannels() {
+    const { data, error } = await sb.from("chats").select("*").in("type", ["community", "channel"]).order("created_at", { ascending: false }).limit(50);
+    if (error || !data) {
+      offlineSyncFailed = true;
+      renderOfflineBanner();
+      await restoreCachedChannels();
+      return;
+    }
+    renderOfflineBanner();
+    const rows = data || [];
+    let counts = {};
+    if (rows.length) {
+      try {
+        const { data: countRows } = await sb.rpc("chat_member_counts", { p_chats: rows.map((r) => r.id) });
+        (countRows || []).forEach((r) => {
+          counts[r.chat_id] = Number(r.member_count);
+        });
+      } catch (e) {
+      }
+    }
+    renderChannels(rows, counts);
+    cacheOfflineSnapshot("channels", { rows, counts });
+    cacheMediaUrls(rows.map((ch) => ch.avatar_url), 50);
   }
   function setRow(id, icon, title, sub = "", extra = "") {
     return `<button class="set-row" id="${id}"><span class="ic">${icon}</span>
@@ -6400,7 +6800,7 @@ ${txt}`;
     };
   }
   function renderSettings() {
-    var _a3;
+    var _a4;
     if (!me) return;
     const sbEl = $("#settings-body");
     sbEl.classList.remove("pane-enter");
@@ -6425,7 +6825,7 @@ ${txt}`;
     ${setRow("set-storage", "\u{1F4BE}", "\u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0648\u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A", "\u062A\u0648\u0641\u064A\u0631 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646")}
     ${setRow("set-scheduled", "\u23F0", "\u0627\u0644\u0645\u062C\u062F\u0648\u0644\u0629 \u0648\u0627\u0644\u062A\u0630\u0643\u064A\u0631\u0627\u062A", "\u0631\u0633\u0627\u0626\u0644 \u062A\u064F\u0631\u0633\u0644 \u0641\u064A \u0648\u0642\u062A\u0647\u0627 \u0648\u062A\u0630\u0643\u064A\u0631\u0627\u062A \u0634\u062E\u0635\u064A\u0629")}
     ${setRow("set-backup", "\u{1F5C4}\uFE0F", "\u0627\u0644\u0646\u0633\u062E \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A \u0627\u0644\u0645\u0634\u0641\u0651\u0631", "\u062A\u0635\u062F\u064A\u0631 \u0648\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0648\u0646\u0633\u062E\u0629 \u0633\u062D\u0627\u0628\u064A\u0629 \u0645\u0634\u0641\u0651\u0631\u0629")}
-    ${setRow("set-lang", "\u{1F310}", "\u0627\u0644\u0644\u063A\u0629", ((_a3 = me.settings) == null ? void 0 : _a3.language) === "en" ? "English" : "\u0627\u0644\u0639\u0631\u0628\u064A\u0629")}
+    ${setRow("set-lang", "\u{1F310}", "\u0627\u0644\u0644\u063A\u0629", ((_a4 = me.settings) == null ? void 0 : _a4.language) === "en" ? "English" : "\u0627\u0644\u0639\u0631\u0628\u064A\u0629")}
     ${setRow("set-nearby", "\u{1F4E1}", "\u0627\u0644\u0645\u0634\u0627\u0631\u0643\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629", "\u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0644\u0641 \u0623\u0648 \u062F\u0639\u0648\u0629 \u0645\u0639 \u0645\u0646 \u062D\u0648\u0644\u0643")}
     ${setRow("set-help", "\u2753", "\u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0629", "\u0623\u0633\u0626\u0644\u0629 \u0634\u0627\u0626\u0639\u0629 \u0648\u0627\u0644\u0625\u0628\u0644\u0627\u063A \u0639\u0646 \u0645\u0634\u0643\u0644\u0629")}
     ${setRow("set-invite", "\u{1F517}", "\u0631\u0627\u0628\u0637 \u062F\u0639\u0648\u062A\u064A", "\u0631\u0627\u0628\u0637\u0643 \u0627\u0644\u0634\u062E\u0635\u064A: \u062A\u062D\u0645\u064A\u0644 + \u0645\u062D\u0627\u062F\u062B\u062A\u0643 \u0645\u0628\u0627\u0634\u0631\u0629")}
@@ -6497,7 +6897,7 @@ ${txt}`;
     copyText(text, "\u0646\u064F\u0633\u062E \u0631\u0627\u0628\u0637 \u062A\u062D\u0645\u064A\u0644 \u0647\u062F\u0631\u0647");
   }
   function renderSettingsSub(view) {
-    var _a3, _b, _c, _d;
+    var _a4, _b, _c, _d;
     const body = $("#settings-body");
     if (view === "applock") return renderAppLockSettings(body);
     if (view === "profile") return renderOwnProfile(body);
@@ -6719,10 +7119,10 @@ ${txt}`;
         const el = $("#set-chat-lists");
         if (!el) return;
         el.innerHTML = chatLists.length ? chatLists.map((l) => {
-          var _a4;
+          var _a5;
           return `
         <div class="chat-row"><span class="row-main"><b>\u{1F4CB} ${esc(l.name)}</b>
-        <small>${((_a4 = listItems.get(l.id)) == null ? void 0 : _a4.size) || 0} \u0645\u062D\u0627\u062F\u062B\u0629</small></span>
+        <small>${((_a5 = listItems.get(l.id)) == null ? void 0 : _a5.size) || 0} \u0645\u062D\u0627\u062F\u062B\u0629</small></span>
         <button class="btn danger" data-del-list="${l.id}">\u062D\u0630\u0641</button></div>`;
         }).join("") : `<div class="empty">\u0644\u0627 \u0642\u0648\u0627\u0626\u0645 \u0628\u0639\u062F</div>`;
         el.querySelectorAll("[data-del-list]").forEach((b) => b.onclick = async () => {
@@ -6739,7 +7139,7 @@ ${txt}`;
     if (view === "chats") {
       const st = me.settings || {};
       const themePref = st.theme || (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
-      const enterSend = (_a3 = st.enter_to_send) != null ? _a3 : localStorage.getItem("hadrah-enter-send") !== "0";
+      const enterSend = (_a4 = st.enter_to_send) != null ? _a4 : localStorage.getItem("hadrah-enter-send") !== "0";
       const wall = localStorage.getItem("hadrah-wallpaper") || "";
       body.innerHTML = subHead("\u0627\u0644\u062F\u0631\u062F\u0634\u0627\u062A") + `
       <div class="set-row"><span class="ic">\u{1F3A8}</span><span class="row-main"><b>\u0627\u0644\u0633\u0645\u0629</b></span>
@@ -6899,10 +7299,10 @@ ${txt}`;
         renderSettings();
       };
       (async () => {
-        var _a4;
+        var _a5;
         let est = "\u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0645\u062A\u0635\u0641\u062D";
         try {
-          if ((_a4 = navigator.storage) == null ? void 0 : _a4.estimate) {
+          if ((_a5 = navigator.storage) == null ? void 0 : _a5.estimate) {
             const e = await navigator.storage.estimate();
             est = `\u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u062D\u0644\u064A\u0627\u064B: ${fmtSize(e.usage) || "0 B"} \u0645\u0646 ${fmtSize(e.quota) || "\u061F"}`;
           }
@@ -7055,7 +7455,7 @@ ${txt}`;
         }
       };
       $("#bk-share").onclick = async () => {
-        var _a4;
+        var _a5;
         try {
           const made = await makeFile();
           if (!made) return;
@@ -7064,7 +7464,7 @@ ${txt}`;
             fileName(),
             { type: "application/json" }
           );
-          if ((_a4 = navigator.canShare) == null ? void 0 : _a4.call(navigator, { files: [file] })) {
+          if ((_a5 = navigator.canShare) == null ? void 0 : _a5.call(navigator, { files: [file] })) {
             await navigator.share({ files: [file], title: "\u0646\u0633\u062E\u0629 \u0647\u062F\u0631\u0647 \u0627\u0644\u0627\u062D\u062A\u064A\u0627\u0637\u064A\u0629 \u0627\u0644\u0645\u0634\u0641\u0651\u0631\u0629" });
           } else toast("\u0627\u0644\u0645\u0634\u0627\u0631\u0643\u0629 \u0628\u0627\u0644\u0645\u0644\u0641\u0627\u062A \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u0647\u0646\u0627 \u2014 \u0627\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u062A\u0635\u062F\u064A\u0631 \u062B\u0645 \u0634\u0627\u0631\u0643 \u0627\u0644\u0645\u0644\u0641 \u0628\u0646\u0641\u0633\u0643");
         } catch (e) {
@@ -7115,7 +7515,7 @@ ${txt}`;
       };
       let emailCodeVerified = false;
       $("#bk-cloud-restore").onclick = async () => {
-        var _a4, _b2;
+        var _a5, _b2;
         const p = $("#bk-restore-pass").value;
         if (!p) return toast("\u0623\u062F\u062E\u0644 \u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \u0627\u0644\u0646\u0633\u062E\u0629 \u0641\u064A \u062D\u0642\u0644 \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0623\u0648\u0644\u0627\u064B");
         if (linkedEmail && !emailCodeVerified) {
@@ -7139,7 +7539,7 @@ ${txt}`;
           return;
         }
         if (linkedEmail && emailCodeVerified === "pending") {
-          const code = ((_a4 = $("#bk-email-code")) == null ? void 0 : _a4.value.trim()) || "";
+          const code = ((_a5 = $("#bk-email-code")) == null ? void 0 : _a5.value.trim()) || "";
           if (!/^\d{6,8}$/.test(code)) return toast("\u0623\u062F\u062E\u0644 \u0643\u0648\u062F \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0645\u0643\u0648\u0651\u0646 \u0645\u0646 \u0666 \u0623\u0631\u0642\u0627\u0645");
           const { data, error } = await sb.auth.verifyOtp({
             email: linkedEmail,
@@ -7674,8 +8074,8 @@ ${txt}`;
       const mem = items.filter((i) => i.list_id === l.id);
       return `<div class="pick-row"><span class="row-main"><b>${esc(l.name)}</b>
         <small>${mem.length} \u0645\u0633\u062A\u0644\u0645: ${mem.map((i) => {
-        var _a3;
-        return esc(((_a3 = profilesCache.get(i.member_id)) == null ? void 0 : _a3.username) || "");
+        var _a4;
+        return esc(((_a4 = profilesCache.get(i.member_id)) == null ? void 0 : _a4.username) || "");
       }).join("\u060C ")}</small></span>
         <button class="btn primary" data-bc-send="${l.id}">\u0625\u0631\u0633\u0627\u0644</button>
         <button class="btn danger" data-bc-del="${l.id}">\u062D\u0630\u0641</button></div>`;
@@ -7751,8 +8151,8 @@ ${txt}`;
     });
   }
   var isPrivateProfile = (p) => {
-    var _a3;
-    return ((_a3 = p == null ? void 0 : p.privacy) == null ? void 0 : _a3.account) === "private";
+    var _a4;
+    return ((_a4 = p == null ? void 0 : p.privacy) == null ? void 0 : _a4.account) === "private";
   };
   async function followStateOf(userId) {
     if (!me || userId === me.id) return "self";
@@ -7837,7 +8237,7 @@ ${txt}`;
     });
   }
   async function openUserProfile(userId) {
-    var _a3;
+    var _a4;
     await getProfiles([userId]);
     let p = profilesCache.get(userId);
     if (!p) {
@@ -7853,7 +8253,7 @@ ${txt}`;
       <h3>${esc(p.display_name || p.username)}</h3>
       <span class="pf-username" dir="ltr">@${esc(p.username)}</span>
       ${priv ? `<span class="pf-private-badge">\u{1F512} \u062D\u0633\u0627\u0628 \u062E\u0627\u0635</span>` : ""}
-      ${p.about && ((_a3 = p.privacy) == null ? void 0 : _a3.about) !== "nobody" ? `<p class="pf-about">${esc(p.about)}</p>` : ""}
+      ${p.about && ((_a4 = p.privacy) == null ? void 0 : _a4.about) !== "nobody" ? `<p class="pf-about">${esc(p.about)}</p>` : ""}
     </div>
     <div class="pf-stats" id="pf-stats"><span>\u062C\u0627\u0631\u064D \u0627\u0644\u062A\u062D\u0645\u064A\u0644\u2026</span></div>
     <div class="pf-actions" id="pf-actions"></div>
@@ -8230,12 +8630,12 @@ ${txt}`;
   var LINK_RE = /https?:\/\/[^\s<>"']+/gi;
   var extractLinks = (text) => [...String(text || "").matchAll(LINK_RE)].map((m) => m[0]);
   function searchMatches(m, q, filter2) {
-    var _a3, _b;
+    var _a4, _b;
     const text = msgText(m);
     if (filter2 === "links" && !extractLinks(text).length) return false;
     if (["image", "video", "gif", "voice", "file", "sticker", "poll", "event"].includes(filter2) && m.kind !== filter2) return false;
     if (!q) return true;
-    const hay = (text + " " + (m.file_name || "") + " " + (((_a3 = m.meta) == null ? void 0 : _a3.question) || "") + " " + (((_b = m.meta) == null ? void 0 : _b.title) || "")).toLowerCase();
+    const hay = (text + " " + (m.file_name || "") + " " + (((_a4 = m.meta) == null ? void 0 : _a4.question) || "") + " " + (((_b = m.meta) == null ? void 0 : _b.title) || "")).toLowerCase();
     return hay.includes(q.toLowerCase());
   }
   async function runSearch(raw) {
@@ -8906,9 +9306,9 @@ ${txt}`;
     const days = new Set(cfg.days);
     const tgl = body.querySelector("#dnd-toggle");
     if (tgl) tgl.onclick = () => {
-      var _a3;
+      var _a4;
       enabled = !enabled;
-      (_a3 = tgl.querySelector(".switch")) == null ? void 0 : _a3.classList.toggle("on", enabled);
+      (_a4 = tgl.querySelector(".switch")) == null ? void 0 : _a4.classList.toggle("on", enabled);
     };
     body.querySelectorAll("[data-dnd-day]").forEach((b) => b.onclick = () => {
       const d = +b.dataset.dndDay;
@@ -9241,9 +9641,9 @@ ${txt}`;
       <button class="btn danger" id="off-call-leave" style="flex:1">\u0645\u063A\u0627\u062F\u0631\u0629 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629</button>
     </div></div>`;
     $("#off-call-mute").onclick = () => {
-      var _a3;
+      var _a4;
       offCall.muted = !offCall.muted;
-      (_a3 = offCall.stream) == null ? void 0 : _a3.getAudioTracks().forEach((t) => {
+      (_a4 = offCall.stream) == null ? void 0 : _a4.getAudioTracks().forEach((t) => {
         t.enabled = !offCall.muted;
       });
       offCallSend({ action: "presence", from: offCall.myName, muted: offCall.muted });
@@ -9322,7 +9722,7 @@ ${txt}`;
     toast("\u0627\u0646\u0636\u0645\u0645\u062A \u0644\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629 \u{1F4DE}");
   }
   function stopOfflineCall(announce) {
-    var _a3, _b;
+    var _a4, _b;
     if (!offCall) return;
     const name = offCall.myName;
     if (announce) offCallSend({ action: "leave", from: name });
@@ -9331,7 +9731,7 @@ ${txt}`;
       offCall.proc && offCall.proc.disconnect();
     } catch (e) {
     }
-    (_a3 = offCall.stream) == null ? void 0 : _a3.getTracks().forEach((t) => t.stop());
+    (_a4 = offCall.stream) == null ? void 0 : _a4.getTracks().forEach((t) => t.stop());
     (_b = offCall.ctx) == null ? void 0 : _b.close().catch(() => {
     });
     offCall = null;
@@ -9415,6 +9815,18 @@ ${txt}`;
     chatTitle,
     previewText,
     buildDmTextPayloadForChat,
+    cacheOfflineSnapshot,
+    restoreOfflineSnapshot,
+    cacheMediaUrls,
+    cachedMediaUrl,
+    hydrateCachedMedia,
+    scheduleHydrateCachedMedia,
+    isOfflineNow,
+    renderOfflineBanner,
+    setOfflineSyncFailed(v) {
+      offlineSyncFailed = !!v;
+      renderOfflineBanner();
+    },
     onReady(cb) {
       if (window.__hadrahReady) cb();
       else window.addEventListener("hadrah:ready", cb, { once: true });
@@ -9433,10 +9845,16 @@ ${txt}`;
     initAppLock();
     sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     watchRecovery();
-    let { data: { session } } = await sb.auth.getSession();
-    if (!session && !recovering) session = await restoreNativeSession();
+    let session = null;
+    try {
+      session = (await sb.auth.getSession()).data.session;
+    } catch (e) {
+    }
+    if (!session && !recovering && navigator.onLine)
+      session = await restoreNativeSession();
     if (session) persistNativeSession(session);
-    if (session && !recovering) await enterApp();
+    const hasCachedIdentity = !!cachedMyProfile() && document.documentElement.classList.contains("has-session");
+    if ((session || hasCachedIdentity) && !recovering) await enterApp();
     else if (!recovering) {
       document.documentElement.classList.remove("has-session");
       $("#view-main").classList.add("hidden");
