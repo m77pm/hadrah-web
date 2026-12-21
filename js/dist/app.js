@@ -3624,6 +3624,62 @@
         ev.preventDefault();
         long();
       });
+      let sx = 0, sy = 0, swiping = false, icon = null;
+      el.addEventListener("touchstart", (ev) => {
+        if (msgSelectMode || ev.touches.length !== 1) return;
+        sx = ev.touches[0].clientX;
+        sy = ev.touches[0].clientY;
+        swiping = false;
+      }, { passive: true });
+      el.addEventListener("touchmove", (ev) => {
+        if (!sx || ev.touches.length !== 1) return;
+        const dx = ev.touches[0].clientX - sx;
+        const dy = ev.touches[0].clientY - sy;
+        if (!swiping && (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.4)) return;
+        if (dx > 0) return;
+        swiping = true;
+        const shift = Math.max(dx, -72);
+        el.style.transform = `translateX(${shift}px)`;
+        el.style.transition = "none";
+        if (!icon) {
+          icon = document.createElement("span");
+          icon.className = "swipe-reply-icon";
+          icon.textContent = "\u21A9\uFE0F";
+          el.appendChild(icon);
+        }
+        icon.style.opacity = String(Math.min(1, Math.abs(shift) / 56));
+      }, { passive: true });
+      const endSwipe = () => {
+        var _a3;
+        if (!swiping) {
+          sx = 0;
+          return;
+        }
+        const dx = parseFloat((el.style.transform.match(/-?[\d.]+/) || [0])[0]);
+        el.style.transition = "transform .18s ease";
+        el.style.transform = "";
+        setTimeout(() => {
+          el.style.transition = "";
+          icon == null ? void 0 : icon.remove();
+          icon = null;
+        }, 190);
+        sx = 0;
+        swiping = false;
+        if (dx <= -56) {
+          const m = currentMessages.find((x) => x.id === el.dataset.msg);
+          if (m && !m._pending) {
+            replyTo = m;
+            renderReplyBar();
+            $("#composer-input").focus();
+            try {
+              (_a3 = navigator.vibrate) == null ? void 0 : _a3.call(navigator, 15);
+            } catch (e) {
+            }
+          }
+        }
+      };
+      el.addEventListener("touchend", endSwipe);
+      el.addEventListener("touchcancel", endSwipe);
     });
   }
   var EMOJIS = ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}", "\u{1F337}", "\u{1F525}", "\u{1F389}", "\u{1F44F}", "\u{1F60D}", "\u{1F914}", "\u{1F60E}", "\u{1F970}", "\u{1F634}", "\u{1F932}", "\u{1F4AF}", "\u2728", "\u{1F339}", "\u2615", "\u{1F375}", "\u26BD", "\u{1F3B5}", "\u2705"];
