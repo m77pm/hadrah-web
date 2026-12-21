@@ -182,7 +182,7 @@
   }
   function handleBack() {
     if (appLocked) return false;
-    const callEnd = document.querySelector(".cl-overlay [data-act='end'], .cl-overlay [data-act='decline']");
+    const callEnd = document.querySelector(".cl-overlay:not(.cl-hidden) [data-act='end'], .cl-overlay:not(.cl-hidden) [data-act='decline']");
     if (callEnd) {
       callEnd.click();
       return true;
@@ -701,12 +701,14 @@
     if (chatId && me) openChat(chatId);
   };
   function registerPushToken() {
-    var _a3;
+    var _a3, _b, _c;
     try {
       if (!((_a3 = window.HadrahPush) == null ? void 0 : _a3.firebaseReady())) return;
       window.HadrahPush.fetchToken();
-      const pending = window.HadrahPush.pendingChatId();
-      if (pending) openChat(pending);
+      if (!((_c = (_b = window.HadrahPush).hasPendingCall) == null ? void 0 : _c.call(_b))) {
+        const pending = window.HadrahPush.pendingChatId();
+        if (pending) openChat(pending);
+      }
     } catch (e) {
     }
   }
@@ -751,8 +753,17 @@
     if (_presenceStarted) return;
     _presenceStarted = true;
     document.addEventListener("visibilitychange", () => {
+      var _a3, _b;
       if (document.hidden) finalPresence();
-      else touchPresence();
+      else {
+        touchPresence();
+        if (currentChat) {
+          try {
+            (_b = (_a3 = window.HadrahPush) == null ? void 0 : _a3.clearChatNotification) == null ? void 0 : _b.call(_a3, currentChat.chat.id);
+          } catch (e) {
+          }
+        }
+      }
     });
     window.addEventListener("pagehide", finalPresence);
     window.addEventListener("beforeunload", finalPresence);
@@ -2321,6 +2332,11 @@
     renderChatList();
   }
   async function markRead(entry) {
+    var _a3, _b;
+    try {
+      (_b = (_a3 = window.HadrahPush) == null ? void 0 : _a3.clearChatNotification) == null ? void 0 : _b.call(_a3, entry.chat.id);
+    } catch (e) {
+    }
     const now = (/* @__PURE__ */ new Date()).toISOString();
     entry.member.last_read_at = now;
     entry.member.last_delivered_at = now;
@@ -2970,7 +2986,7 @@
     return "@" + ((partner == null ? void 0 : partner.username) || "");
   }
   async function openChat(chatId, highlightId = null) {
-    var _a3;
+    var _a3, _b, _c;
     currentChat = chats.find((c) => c.chat.id === chatId);
     if (!currentChat) {
       await loadChats();
@@ -2983,6 +2999,7 @@
     }
     try {
       (_a3 = window.HadrahPush) == null ? void 0 : _a3.setForegroundChat(chatId);
+      (_c = (_b = window.HadrahPush) == null ? void 0 : _b.clearChatNotification) == null ? void 0 : _c.call(_b, chatId);
     } catch (e) {
     }
     const vc = $("#view-chat");
@@ -6763,15 +6780,20 @@ ${txt}`;
       const appPerm = inApp ? window.HadrahPush.permissionState() : null;
       const perm = "Notification" in window ? Notification.permission : "\u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629";
       const stateLine = inApp ? !firebaseReady ? "\u0628\u0627\u0646\u062A\u0638\u0627\u0631 \u0631\u0628\u0637 Firebase \u2014 \u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u062E\u0627\u0631\u062C \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0644\u0627 \u062A\u0639\u0645\u0644 \u0628\u0639\u062F" : appPerm === "granted" ? "\u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0645\u0641\u0639\u0651\u0644\u0629 \u2014 \u062A\u0635\u0644\u0643 \u0648\u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0645\u063A\u0644\u0642 \u0623\u0648 \u0641\u064A \u0627\u0644\u062E\u0644\u0641\u064A\u0629" : "\u0625\u0630\u0646 \u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u063A\u064A\u0631 \u0645\u0645\u0646\u0648\u062D \u2014 \u0644\u0646 \u062A\u0635\u0644\u0643 \u0625\u0634\u0639\u0627\u0631\u0627\u062A \u062E\u0627\u0631\u062C \u0627\u0644\u062A\u0637\u0628\u064A\u0642" : `\u062A\u0638\u0647\u0631 \u0639\u0646\u062F \u0625\u062E\u0641\u0627\u0621 \u0627\u0644\u062A\u0628\u0648\u064A\u0628 \xB7 \u0625\u0630\u0646 \u0627\u0644\u0645\u062A\u0635\u0641\u062D: ${perm}`;
+      const fullScreenOk = !inApp || !window.HadrahPush.fullScreenCallAllowed || window.HadrahPush.fullScreenCallAllowed();
       body.innerHTML = subHead("\u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A") + `
       <button class="set-row" id="set-notif-toggle"><span class="ic">\u{1F514}</span>
         <span class="row-main"><b>\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u062C\u062F\u064A\u062F\u0629</b><small>${esc(stateLine)}</small></span>
         ${switchHtml(on)}</button>
       <div style="padding:16px;display:grid;gap:10px">
         ${inApp ? `<button class="btn primary" id="set-notif-perm" style="width:100%">${appPerm === "granted" ? "\u0641\u062A\u062D \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0627\u0644\u0646\u0638\u0627\u0645" : "\u0637\u0644\u0628 \u0625\u0630\u0646 \u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A"}</button>` : `<button class="btn primary" id="set-notif-perm" style="width:100%">\u0637\u0644\u0628 \u0625\u0630\u0646 \u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0645\u0646 \u0627\u0644\u0645\u062A\u0635\u0641\u062D</button>`}
+        ${inApp && !fullScreenOk ? `<button class="btn" id="set-fullscreen-call" style="width:100%">\u0627\u0644\u0633\u0645\u0627\u062D \u0628\u0634\u0627\u0634\u0629 \u0631\u0646\u064A\u0646 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0629 \u0627\u0644\u0643\u0627\u0645\u0644\u0629 \u0641\u0648\u0642 \u0627\u0644\u0642\u0641\u0644</button>
+             <small style="color:var(--muted)">\u0623\u0646\u062F\u0631\u0648\u064A\u062F \u064A\u0642\u064A\u0651\u062F \u0634\u0627\u0634\u0629 \u0627\u0644\u0631\u0646\u064A\u0646 \u0627\u0644\u0643\u0627\u0645\u0644\u0629\u061B \u0628\u062F\u0648\u0646 \u0627\u0644\u0633\u0645\u0627\u062D \u064A\u0638\u0647\u0631 \u0625\u0634\u0639\u0627\u0631 \u0639\u0627\u0644\u064D \u0628\u0623\u0632\u0631\u0627\u0631 \u0642\u0628\u0648\u0644 \u0648\u0631\u0641\u0636 \u0641\u0642\u0637.</small>` : ""}
       </div>
       ${dndSettingsHtml()}`;
       bindBack();
+      const fsBtn = $("#set-fullscreen-call");
+      if (fsBtn) fsBtn.onclick = () => window.HadrahPush.openFullScreenCallSettings();
       $("#set-notif-perm").onclick = async () => {
         if (inApp) {
           if (appPerm === "granted") window.HadrahPush.openSettings();
