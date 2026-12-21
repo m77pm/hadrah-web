@@ -1945,6 +1945,9 @@
     renderChatList();
     renderChips();
     cacheChatsSnapshot();
+    chats.forEach((e) => {
+      if (e.unread > 0) markDelivered(e.chat.id);
+    });
   }
   function chatTitle(entry) {
     var _a3, _b;
@@ -2288,8 +2291,42 @@
   async function markRead(entry) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     entry.member.last_read_at = now;
+    entry.member.last_delivered_at = now;
     entry.unread = 0;
-    await sb.from("chat_members").update({ last_read_at: now }).eq("chat_id", entry.chat.id).eq("user_id", me.id);
+    await sb.from("chat_members").update({ last_read_at: now, last_delivered_at: now }).eq("chat_id", entry.chat.id).eq("user_id", me.id);
+  }
+  var _deliveredAt = {};
+  async function markDelivered(chatId) {
+    const now = Date.now();
+    if (_deliveredAt[chatId] && now - _deliveredAt[chatId] < 5e3) return;
+    _deliveredAt[chatId] = now;
+    const iso = new Date(now).toISOString();
+    const e = chats.find((c) => c.chat.id === chatId);
+    if (e) e.member.last_delivered_at = iso;
+    try {
+      await sb.from("chat_members").update({ last_delivered_at: iso }).eq("chat_id", chatId).eq("user_id", me.id);
+    } catch (e2) {
+    }
+  }
+  function onMemberUpdate(row) {
+    if (!row || row.user_id === me.id) return;
+    let touched = false;
+    chats.forEach((e) => {
+      if (e.chat.id !== row.chat_id) return;
+      const o = e.others.find((x) => x.user_id === row.user_id);
+      if (o) {
+        Object.assign(o, row);
+        touched = true;
+      }
+    });
+    if ((currentChat == null ? void 0 : currentChat.chat.id) === row.chat_id) {
+      const o = currentChat.others.find((x) => x.user_id === row.user_id);
+      if (o) Object.assign(o, row);
+      else currentChat.others.push(row);
+      renderMessages();
+      touched = true;
+    }
+    if (touched) renderChatList();
   }
   $("#filter-chips").addEventListener("click", (e) => {
     const b = e.target.closest("[data-filter]");
@@ -2935,6 +2972,15 @@
     }
     await refreshBlocked();
     updateComposerState();
+    try {
+      const { data: mems } = await sb.from("chat_members").select("*").eq("chat_id", chatId);
+      if (mems == null ? void 0 : mems.length) {
+        currentChat.others = mems.filter((x) => x.user_id !== me.id);
+        const mine = mems.find((x) => x.user_id === me.id);
+        if (mine) Object.assign(currentChat.member, mine);
+      }
+    } catch (e) {
+    }
     await loadMessages();
     renderPinnedBar();
     loadScheduled();
@@ -3068,8 +3114,11 @@
   }
   function ticksFor(m) {
     if (m.sender_id !== me.id) return "";
-    const read = currentChat.others.some((o) => o.last_read_at && new Date(o.last_read_at) >= new Date(m.created_at));
-    return read ? ' <span class="ticks">\u2713\u2713</span>' : " \u2713";
+    const t = new Date(m.created_at);
+    const read = currentChat.others.some((o) => o.last_read_at && new Date(o.last_read_at) >= t);
+    if (read) return ' <span class="ticks ticks-read" title="\u0642\u064F\u0631\u0626\u062A">\u2713\u2713</span>';
+    const delivered = currentChat.others.some((o) => o.last_delivered_at && new Date(o.last_delivered_at) >= t || o.last_read_at && new Date(o.last_read_at) >= t);
+    return delivered ? ' <span class="ticks" title="\u0648\u0635\u0644\u062A">\u2713\u2713</span>' : ' <span class="ticks" title="\u0623\u064F\u0631\u0633\u0644\u062A">\u2713</span>';
   }
   function pollHtml(m) {
     var _a3, _b;
@@ -5211,6 +5260,10 @@
       }
     ).on(
       "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "chat_members", filter: `chat_id=eq.${chatId}` },
+      (payload) => onMemberUpdate(payload.new)
+    ).on(
+      "postgres_changes",
       { event: "*", schema: "public", table: "reactions" },
       () => loadMessages()
     ).on(
@@ -5261,9 +5314,16 @@
             }
           }
         }
-        if (m.sender_id !== me.id) maybeAutoSaveMedia(m);
+        if (m.sender_id !== me.id) {
+          maybeAutoSaveMedia(m);
+          if (!currentChat || m.chat_id !== currentChat.chat.id) markDelivered(m.chat_id);
+        }
         if (!currentChat || m.chat_id !== currentChat.chat.id) debounced("chats", loadChats);
       }
+    ).on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "chat_members" },
+      (payload) => onMemberUpdate(payload.new)
     ).on("postgres_changes", { event: "*", schema: "public", table: "notes" }, () => debounced("notes", loadNotes)).on("postgres_changes", { event: "*", schema: "public", table: "note_reactions" }, () => debounced("notes", loadNotes)).on("postgres_changes", { event: "*", schema: "public", table: "statuses" }, () => debounced("statuses", loadStatuses)).on(
       "postgres_changes",
       { event: "UPDATE", schema: "public", table: "profiles" },
