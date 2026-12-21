@@ -142,6 +142,9 @@ html[data-theme="light"] .warn{background:#fdf3d7}
 .msg .meta{display:block; text-align:left; font-size:.68rem; color:var(--muted); margin-top:3px}
 .msg .ticks{color:var(--muted); font-weight:800; letter-spacing:-2px}
 .msg .ticks-read{color:#53bdeb}
+.msg{position:relative}
+.swipe-reply-icon{position:absolute; inset-inline-end:-40px; top:50%;
+  transform:translateY(-50%); font-size:1.15rem; opacity:0; pointer-events:none}
 .msg.media{padding:4px; max-width:min(76%,348px)}
 .msg.media .sender{padding:4px 8px 2px}
 .msg.media .quote{margin:4px 4px 6px}
