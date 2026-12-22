@@ -1,7 +1,7 @@
 // هدره — service worker: app-shell cache for installability + fast loads.
 // API/realtime traffic is never cached. Public media already seen is
 // cached separately so statuses/reels/chat media can render offline.
-const CACHE = "hadrah-shell-v1.2.38"; // bump with every release so old shell is dropped
+const CACHE = "hadrah-shell-v1.2.39"; // bump with every release so old shell is dropped
 const MEDIA_CACHE = "hadrah-media-v1";
 const SHELL = [
   ".",
