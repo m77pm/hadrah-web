@@ -296,8 +296,8 @@
     syncAfterReconnect();
   });
   new MutationObserver(scheduleHydrateCachedMedia).observe(document.body, { childList: true, subtree: true });
-  var APP_VERSION = "1.2.37";
-  var APP_VERSION_CODE = 43;
+  var APP_VERSION = "1.2.39";
+  var APP_VERSION_CODE = 45;
   var updateForce = false;
   async function checkForUpdate() {
     try {
@@ -306,7 +306,16 @@
       if (!r.ok) return;
       const v = await r.json();
       const latest = Number(v.latest_version_code || 0);
-      if (!latest || latest <= APP_VERSION_CODE) return;
+      if (!latest || latest <= APP_VERSION_CODE) {
+        updateForce = false;
+        try {
+          localStorage.removeItem("hadrah-update-snooze");
+        } catch (e) {
+        }
+        if (document.querySelector("#upd-now")) closeModal();
+        return;
+      }
+      if (document.querySelector("#upd-now")) return;
       const force = v.force_update === true || APP_VERSION_CODE < Number(v.min_supported_version_code || 0);
       if (!force) {
         const snooze = Number(localStorage.getItem("hadrah-update-snooze") || 0);
@@ -337,6 +346,10 @@
     } catch (e) {
     }
   }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkForUpdate();
+  });
+  window.addEventListener("pageshow", () => checkForUpdate());
   function openModal(html) {
     $("#modal-card").innerHTML = html;
     $("#modal").classList.remove("hidden");
